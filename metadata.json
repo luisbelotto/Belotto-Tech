@@ -1,0 +1,6 @@
+{
+  "name": "Belotto Tech",
+  "description": "Sistema completo para controle de chamados técnicos de TI, cronômetro de atendimento em background, faturamento e relatórios.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
