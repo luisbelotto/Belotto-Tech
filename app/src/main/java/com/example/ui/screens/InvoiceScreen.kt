@@ -1,13 +1,14 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import android.widget.Toast
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -15,25 +16,30 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.ui.platform.testTag
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.Client
 import com.example.data.model.CompanyProfile
+import com.example.data.model.ContractBillingHelper
 import com.example.data.model.Ticket
+import com.example.ui.components.FiscalNoteAttachmentsCard
 import com.example.ui.theme.BackgroundLight
 import com.example.ui.theme.BelottoBlueDark
 import com.example.ui.theme.BelottoBluePrimary
 import com.example.ui.theme.BelottoCyanLight
 import com.example.util.ExportHelper
+import java.io.File
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.*
@@ -43,6 +49,7 @@ import java.util.*
 fun InvoiceScreen(
     ticket: Ticket,
     companyProfile: CompanyProfile,
+    client: Client? = null,
     onBack: () -> Unit,
     onMarkPaid: () -> Unit,
     onUpdateTicket: ((Ticket) -> Unit)? = null
@@ -53,7 +60,14 @@ fun InvoiceScreen(
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("pt", "BR")) }
     val dateFormat = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("pt", "BR")) }
     var showShareDialog by remember { mutableStateOf(false) }
+    var showEmailDialog by remember { mutableStateOf(false) }
     var showReceiptDialog by remember { mutableStateOf(false) }
+    var localAttachments by remember(ticket.id, ticket.fiscalNoteAttachments) {
+        mutableStateOf(ticket.fiscalNoteAttachments)
+    }
+    val effectiveTicket = remember(ticket, localAttachments) {
+        ticket.copy(fiscalNoteAttachments = localAttachments)
+    }
 
     Scaffold(
         topBar = {
@@ -215,17 +229,44 @@ fun InvoiceScreen(
                     HorizontalDivider(color = Color(0xFFE2E8F0))
 
                     // Client details
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("DADOS DO CLIENTE", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = BelottoBluePrimary)
-                        Text(ticket.clientName, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color(0xFF1E293B))
-                        if (ticket.clientPhone.isNotBlank()) {
-                            Text("Telefone: ${ticket.clientPhone}", fontSize = 12.sp, color = Color(0xFF64748B))
+                    val clientLogoFile = client?.logoFilePath?.let { File(it) }?.takeIf { it.exists() }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (clientLogoFile != null) {
+                            Surface(
+                                modifier = Modifier.size(56.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFFF8FAFC),
+                                border = BorderStroke(1.dp, Color(0xFFE2E8F0))
+                            ) {
+                                AsyncImage(
+                                    model = clientLogoFile,
+                                    contentDescription = "Logo de ${ticket.clientName}",
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(4.dp)
+                                )
+                            }
                         }
-                        if (ticket.clientEmail.isNotBlank()) {
-                            Text("E-mail: ${ticket.clientEmail}", fontSize = 12.sp, color = Color(0xFF64748B))
-                        }
-                        if (ticket.equipment.isNotBlank()) {
-                            Text("Equipamento: ${ticket.equipment}", fontSize = 12.sp, color = Color(0xFF64748B))
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text("DADOS DO CLIENTE", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = BelottoBluePrimary)
+                            Text(ticket.clientName, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color(0xFF1E293B))
+                            if (ticket.clientPhone.isNotBlank()) {
+                                Text("Telefone: ${ticket.clientPhone}", fontSize = 12.sp, color = Color(0xFF64748B))
+                            }
+                            if (ticket.clientEmail.isNotBlank()) {
+                                Text("E-mail: ${ticket.clientEmail}", fontSize = 12.sp, color = Color(0xFF64748B))
+                            }
+                            if (ticket.equipment.isNotBlank()) {
+                                Text("Equipamento: ${ticket.equipment}", fontSize = 12.sp, color = Color(0xFF64748B))
+                            }
                         }
                     }
 
@@ -386,14 +427,24 @@ fun InvoiceScreen(
                 }
             }
 
-            // Share Options Row (WhatsApp Text & PDF)
+            FiscalNoteAttachmentsCard(
+                attachments = localAttachments,
+                storageSubFolder = "ticket_${ticket.id}",
+                onAttachmentsChanged = { updatedList ->
+                    localAttachments = updatedList
+                    onUpdateTicket?.invoke(ticket.copy(fiscalNoteAttachments = updatedList))
+                },
+                testTagPrefix = "ticket_invoice_nf"
+            )
+
+            // Share Options Row (WhatsApp & E-mail + PDF)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Button(
                     onClick = {
-                        ExportHelper.shareInvoiceWhatsAppText(context, ticket, companyProfile)
+                        ExportHelper.shareInvoiceWhatsAppText(context, effectiveTicket, companyProfile)
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -404,23 +455,55 @@ fun InvoiceScreen(
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("WhatsApp (Texto)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(
+                        text = if (localAttachments.isNotEmpty()) "WhatsApp (+NF)" else "WhatsApp",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
                 }
 
-                OutlinedButton(
-                    onClick = {
-                        ExportHelper.shareInvoice(context, ticket, companyProfile)
-                    },
+                Button(
+                    onClick = { showEmailDialog = true },
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
-                        .testTag("button_invoice_pdf"),
+                        .testTag("button_invoice_email"),
+                    colors = ButtonDefaults.buttonColors(containerColor = BelottoBluePrimary),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(17.dp), tint = BelottoBluePrimary)
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Enviar PDF", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = BelottoBluePrimary)
+                    Text(
+                        text = if (localAttachments.isNotEmpty()) "E-mail (+NF)" else "E-mail",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
                 }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    ExportHelper.shareInvoice(context, effectiveTicket, companyProfile, client)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("button_invoice_pdf"),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, BelottoBluePrimary.copy(alpha = 0.55f))
+            ) {
+                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(17.dp), tint = BelottoBluePrimary)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (localAttachments.isNotEmpty()) {
+                        "Enviar Fatura em PDF (+ ${localAttachments.size} NF)"
+                    } else {
+                        "Enviar Fatura em PDF"
+                    },
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = BelottoBluePrimary
+                )
             }
 
             // Mark Paid Button or Paid Receipt Section
@@ -446,7 +529,7 @@ fun InvoiceScreen(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFFECFDF5)),
                     shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFA7F3D0))
+                    border = BorderStroke(1.dp, Color(0xFFA7F3D0))
                 ) {
                     Column(
                         modifier = Modifier
@@ -485,9 +568,48 @@ fun InvoiceScreen(
 
     if (showReceiptDialog) {
         ReceiptShareDialog(
-            ticket = ticket.copy(isPaid = true),
+            ticket = effectiveTicket.copy(isPaid = true),
             companyProfile = companyProfile,
+            client = client,
             onDismiss = { showReceiptDialog = false }
+        )
+    }
+
+    if (showEmailDialog) {
+        val registeredEmails = remember(effectiveTicket.clientEmail) {
+            ContractBillingHelper.parseEmailList(effectiveTicket.clientEmail)
+        }
+        EmailRecipientsConfirmDialog(
+            title = "Enviar Fatura por E-mail",
+            subtitle = "OS ${effectiveTicket.ticketNumber} • ${effectiveTicket.clientName}",
+            initialEmails = registeredEmails,
+            showAttachPdfToggle = true,
+            initialAttachPdf = true,
+            attachPdfToggleLabel = "Anexar PDF da Fatura no e-mail",
+            showSaveToTargetCheckbox = onUpdateTicket != null,
+            saveToTargetLabel = "Salvar e-mail(s) neste chamado",
+            onDismiss = { showEmailDialog = false },
+            onConfirmSend = { emails, saveToTarget, attachPdf ->
+                val updatedTicket = if (saveToTarget && onUpdateTicket != null) {
+                    val saved = effectiveTicket.copy(clientEmail = ContractBillingHelper.joinEmailList(emails))
+                    onUpdateTicket(saved)
+                    saved
+                } else {
+                    effectiveTicket.copy(clientEmail = ContractBillingHelper.joinEmailList(emails))
+                }
+                val ok = ExportHelper.shareTicketInvoiceEmail(
+                    context = context,
+                    ticket = updatedTicket,
+                    company = companyProfile,
+                    recipientEmailsOverride = emails,
+                    attachInvoicePdf = attachPdf,
+                    client = client
+                )
+                if (!ok) {
+                    Toast.makeText(context, "Não foi possível abrir o aplicativo de e-mail.", Toast.LENGTH_SHORT).show()
+                }
+                showEmailDialog = false
+            }
         )
     }
 
@@ -504,13 +626,17 @@ fun InvoiceScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Escolha o formato para enviar a fatura ao cliente:",
+                        text = if (localAttachments.isNotEmpty()) {
+                            "Escolha o canal de envio (as ${localAttachments.size} nota(s) fiscal(is) anexada(s) irão junto):"
+                        } else {
+                            "Escolha o formato para enviar a fatura ao cliente:"
+                        },
                         fontSize = 13.sp,
                         color = Color(0xFF64748B)
                     )
                     Button(
                         onClick = {
-                            ExportHelper.shareInvoiceWhatsAppText(context, ticket, companyProfile)
+                            ExportHelper.shareInvoiceWhatsAppText(context, effectiveTicket, companyProfile)
                             showShareDialog = false
                         },
                         modifier = Modifier
@@ -522,11 +648,33 @@ fun InvoiceScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Enviar Texto via WhatsApp", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (localAttachments.isNotEmpty()) "Enviar via WhatsApp (+NF)" else "Enviar Texto via WhatsApp",
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                     Button(
                         onClick = {
-                            ExportHelper.shareInvoice(context, ticket, companyProfile)
+                            showShareDialog = false
+                            showEmailDialog = true
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("dialog_button_invoice_email"),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (localAttachments.isNotEmpty()) "Enviar por E-mail (+NF)" else "Enviar por E-mail",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            ExportHelper.shareInvoice(context, effectiveTicket, companyProfile, client)
                             showShareDialog = false
                         },
                         modifier = Modifier
@@ -538,11 +686,14 @@ fun InvoiceScreen(
                     ) {
                         Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Enviar Fatura em PDF", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (localAttachments.isNotEmpty()) "Enviar Fatura em PDF (+NF)" else "Enviar Fatura em PDF",
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                     OutlinedButton(
                         onClick = {
-                            ExportHelper.copyInvoiceTextToClipboard(context, ticket, companyProfile)
+                            ExportHelper.copyInvoiceTextToClipboard(context, effectiveTicket, companyProfile)
                             Toast.makeText(context, "Texto da fatura copiado!", Toast.LENGTH_SHORT).show()
                             showShareDialog = false
                         },
@@ -571,6 +722,7 @@ fun InvoiceScreen(
 fun ReceiptShareDialog(
     ticket: Ticket,
     companyProfile: CompanyProfile,
+    client: Client? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -592,6 +744,7 @@ fun ReceiptShareDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val receiptClientLogoFile = client?.logoFilePath?.let { File(it) }?.takeIf { it.exists() }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFFECFDF5)),
@@ -602,17 +755,48 @@ fun ReceiptShareDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (receiptClientLogoFile != null) {
+                                Surface(
+                                    modifier = Modifier.size(38.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color.White,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFA7F3D0))
+                                ) {
+                                    AsyncImage(
+                                        model = receiptClientLogoFile,
+                                        contentDescription = "Logo de ${ticket.clientName}",
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(3.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = ticket.clientName,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    color = Color(0xFF065F46)
+                                )
+                                Text(
+                                    text = "Fatura ${ticket.ticketNumber} • ${currencyFormat.format(ticket.totalAmount)} paga",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF047857)
+                                )
+                            }
+                        }
                         Text(
-                            text = "Fatura ${ticket.ticketNumber} • ${currencyFormat.format(ticket.totalAmount)} paga",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp,
-                            color = Color(0xFF065F46)
-                        )
-                        Text(
-                            text = "Envie agora o recibo quitado com mensagem de agradecimento para ${ticket.clientName}:",
-                            fontSize = 12.sp,
+                            text = "Envie agora o recibo quitado com mensagem de agradecimento:",
+                            fontSize = 11.5.sp,
                             color = Color(0xFF047857)
                         )
                     }
@@ -637,7 +821,7 @@ fun ReceiptShareDialog(
 
                 Button(
                     onClick = {
-                        ExportHelper.shareReceiptPdf(context, ticket, companyProfile)
+                        ExportHelper.shareReceiptPdf(context, ticket, companyProfile, client)
                         onDismiss()
                     },
                     modifier = Modifier

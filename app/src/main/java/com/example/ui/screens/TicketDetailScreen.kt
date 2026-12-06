@@ -56,6 +56,13 @@ fun TicketDetailScreen(
     val context = LocalContext.current
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("pt", "BR")) }
     val dateFormat = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("pt", "BR")) }
+    val allClients by viewModel.clients.collectAsState()
+    val matchedClient = remember(allClients, ticket.clientId, ticket.clientName) {
+        allClients.firstOrNull { c ->
+            (ticket.clientId > 0L && c.id == ticket.clientId) ||
+                c.name.equals(ticket.clientName, ignoreCase = true)
+        }
+    }
 
     val ticketTimer = timersMap[ticket.id] ?: if (timerState.ticketId == ticket.id) timerState else null
     val isTrackingThisTicket = ticketTimer != null
@@ -130,7 +137,7 @@ fun TicketDetailScreen(
                     }
                     IconButton(
                         onClick = {
-                            ExportHelper.shareWorkOrderReport(context, ticket, companyProfile)
+                            ExportHelper.shareWorkOrderReport(context, ticket, companyProfile, matchedClient)
                         }
                     ) {
                         Icon(Icons.Default.Share, contentDescription = "Compartilhar Relatório")
@@ -876,7 +883,7 @@ fun TicketDetailScreen(
                     }
                     Button(
                         onClick = {
-                            ExportHelper.shareRatReport(context, ticket, companyProfile)
+                            ExportHelper.shareRatReport(context, ticket, companyProfile, matchedClient)
                             showRatShareDialog = false
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -902,6 +909,7 @@ fun TicketDetailScreen(
         ReceiptShareDialog(
             ticket = ticket.copy(isPaid = true),
             companyProfile = companyProfile,
+            client = matchedClient,
             onDismiss = { showReceiptDialog = false }
         )
     }

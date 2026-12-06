@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -14,42 +18,111 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.data.model.Client
+import com.example.data.model.ClientContract
+import com.example.data.model.CompanyProfile
+import com.example.data.model.ContractInvoice
+import com.example.data.model.ContractInvoiceIncludedSale
+import com.example.data.model.ContractStatus
+import com.example.data.model.InvoiceAttachment
+import com.example.data.model.Sale
+import com.example.data.model.Ticket
+import com.example.data.model.sortedAlphabetically
 import com.example.ui.theme.BackgroundLight
 import com.example.ui.theme.BelottoBluePrimary
 import com.example.ui.theme.BelottoCyanLight
+import com.example.ui.theme.StatusCompleted
+import com.example.util.PhotoHelper
+import java.io.File
 import java.text.NumberFormat
 import java.util.*
+
+private enum class ClientsMainSection(val label: String) {
+    CLIENTS("Clientes"),
+    CONTRACTS("Contratos Fixos")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ClientsScreen(
     clients: List<Client>,
     onSaveClient: (Client) -> Unit,
-    onDeleteClient: (Long) -> Unit
+    onDeleteClient: (Long) -> Unit,
+    tickets: List<Ticket> = emptyList(),
+    sales: List<Sale> = emptyList(),
+    contracts: List<ClientContract> = emptyList(),
+    contractInvoices: List<ContractInvoice> = emptyList(),
+    companyProfile: CompanyProfile = CompanyProfile(),
+    nextContractNumber: String = "#CTR-1001",
+    onSaveContract: (ClientContract) -> Unit = {},
+    onDeleteContract: (Long) -> Unit = {},
+    onGenerateContractInvoice: (
+        contract: ClientContract,
+        advanceCycle: Boolean,
+        customAmount: Double?,
+        customReferenceLabel: String?,
+        customDueDate: Long?,
+        includedSales: List<ContractInvoiceIncludedSale>,
+        onGenerated: (ContractInvoice) -> Unit
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    onToggleContractInvoicePaid: (ContractInvoice, Boolean, (ContractInvoice) -> Unit) -> Unit = { _, _, _ -> },
+    onContractInvoiceSent: (ContractInvoice) -> Unit = {},
+    onUpdateContractInvoiceEmails: (ContractInvoice, List<String>) -> Unit = { _, _ -> },
+    onUpdateContractInvoiceAttachments: (ContractInvoice, List<InvoiceAttachment>) -> Unit = { _, _ -> },
+    onUpdateContractInvoiceIncludedSales: (ContractInvoice, List<ContractInvoiceIncludedSale>) -> Unit = { _, _ -> },
+    onDeleteContractInvoice: (Long) -> Unit = {},
+    onProcessDueContractInvoices: () -> Unit = {}
 ) {
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("pt", "BR")) }
+    var activeSection by remember { mutableStateOf(ClientsMainSection.CLIENTS) }
     var searchQuery by remember { mutableStateOf("") }
     var showDialog by remember { mutableStateOf(false) }
     var editingClient by remember { mutableStateOf<Client?>(null) }
 
-    val filtered = clients.filter {
-        it.name.contains(searchQuery, ignoreCase = true) ||
-                it.document.contains(searchQuery, ignoreCase = true) ||
-                it.phone.contains(searchQuery, ignoreCase = true) ||
-                it.branches.any { b -> b.contains(searchQuery, ignoreCase = true) }
+    var showContractDialog by remember { mutableStateOf(false) }
+    var editingContract by remember { mutableStateOf<ClientContract?>(null) }
+    var preselectedContractClient by remember { mutableStateOf<Client?>(null) }
+    var generateInvoiceTargetContract by remember { mutableStateOf<ClientContract?>(null) }
+    var sendDialogInvoice by remember { mutableStateOf<ContractInvoice?>(null) }
+    var receiptDialogInvoice by remember { mutableStateOf<ContractInvoice?>(null) }
+    var overdueAlertDialogInvoice by remember { mutableStateOf<ContractInvoice?>(null) }
+
+    BackHandler(enabled = activeSection == ClientsMainSection.CONTRACTS) {
+        activeSection = ClientsMainSection.CLIENTS
+    }
+
+    val openContractInvoicesCount = contractInvoices.count { !it.isPaid }
+
+    val filtered = remember(clients, searchQuery) {
+        clients
+            .filter {
+                it.name.contains(searchQuery, ignoreCase = true) ||
+                    it.document.contains(searchQuery, ignoreCase = true) ||
+                    it.phone.contains(searchQuery, ignoreCase = true) ||
+                    it.branches.any { b -> b.contains(searchQuery, ignoreCase = true) }
+            }
+            .sortedAlphabetically()
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Clientes", fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        if (activeSection == ClientsMainSection.CLIENTS) "Clientes" else "Contratos Fixos",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.White,
                     titleContentColor = BelottoBluePrimary
@@ -59,13 +132,29 @@ fun ClientsScreen(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
-                    editingClient = null
-                    showDialog = true
+                    if (activeSection == ClientsMainSection.CLIENTS) {
+                        editingClient = null
+                        showDialog = true
+                    } else {
+                        editingContract = null
+                        preselectedContractClient = null
+                        showContractDialog = true
+                    }
                 },
                 containerColor = BelottoBluePrimary,
-                contentColor = Color.White
+                contentColor = Color.White,
+                modifier = Modifier.testTag(
+                    if (activeSection == ClientsMainSection.CLIENTS) "fab_add_client" else "fab_add_contract"
+                )
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Adicionar Cliente")
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = if (activeSection == ClientsMainSection.CLIENTS) {
+                        "Adicionar Cliente"
+                    } else {
+                        "Novo Contrato Fixo"
+                    }
+                )
             }
         }
     ) { paddingValues ->
@@ -77,11 +166,52 @@ fun ClientsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Top Section Switcher: Clientes vs Contratos Fixos
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ClientsMainSection.entries.forEach { section ->
+                    val selected = activeSection == section
+                    val label = if (section == ClientsMainSection.CONTRACTS && openContractInvoicesCount > 0) {
+                        "${section.label} ($openContractInvoicesCount)"
+                    } else {
+                        section.label
+                    }
+                    FilterChip(
+                        selected = selected,
+                        onClick = { activeSection = section },
+                        label = {
+                            Text(
+                                text = label,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 13.sp
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("chip_clients_section_${section.name.lowercase()}"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = BelottoBluePrimary,
+                            selectedLabelColor = Color.White
+                        )
+                    )
+                }
+            }
+
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Buscar clientes por nome, CNPJ, telefone, filial...") },
+                placeholder = {
+                    Text(
+                        if (activeSection == ClientsMainSection.CLIENTS) {
+                            "Buscar clientes por nome, CNPJ, telefone, filial..."
+                        } else {
+                            "Buscar contratos ou faturas por cliente, nº, referência..."
+                        }
+                    )
+                },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
@@ -91,82 +221,196 @@ fun ClientsScreen(
                 )
             )
 
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(filtered, key = { it.id }) { client ->
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                editingClient = client
-                                showDialog = true
-                            },
-                        colors = CardDefaults.cardColors(containerColor = Color.White),
-                        shape = RoundedCornerShape(12.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0))
-                    ) {
-                        Column(
+            if (activeSection == ClientsMainSection.CLIENTS) {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 80.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(filtered, key = { it.id }) { client ->
+                        val clientContracts = contracts.filter {
+                            (it.clientId == client.id || it.clientName.equals(client.name, ignoreCase = true)) &&
+                                it.status == ContractStatus.ATIVO
+                        }
+                        Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                .clickable {
+                                    editingClient = client
+                                    showDialog = true
+                                },
+                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                            shape = RoundedCornerShape(12.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0))
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(client.name, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color(0xFF1E293B))
-                                if (client.customHourlyRate != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val logoFile = client.logoFilePath?.let { File(it) }?.takeIf { it.exists() }
+                                    if (logoFile != null) {
+                                        Surface(
+                                            modifier = Modifier.size(42.dp),
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = Color(0xFFF8FAFC),
+                                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0))
+                                        ) {
+                                            AsyncImage(
+                                                model = logoFile,
+                                                contentDescription = "Logo de ${client.name}",
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(4.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        client.name,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        color = Color(0xFF1E293B),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (client.customHourlyRate != null) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = BelottoCyanLight
+                                        ) {
+                                            Text(
+                                                "${currencyFormat.format(client.customHourlyRate)}/h",
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = BelottoBluePrimary
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (client.document.isNotBlank()) {
+                                    Text("CNPJ/CPF: ${client.document}", fontSize = 12.sp, color = Color(0xFF64748B))
+                                }
+                                if (client.phone.isNotBlank() || client.email.isNotBlank()) {
+                                    Text(
+                                        listOf(client.phone, client.email).filter { it.isNotBlank() }.joinToString(" • "),
+                                        fontSize = 12.sp,
+                                        color = Color(0xFF64748B)
+                                    )
+                                }
+                                if (client.address.isNotBlank()) {
+                                    Text("Endereço: ${client.address}", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                                }
+                                if (client.branches.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(4.dp))
                                     Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = BelottoCyanLight
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color(0xFFF0F9FF),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFBAE6FD))
                                     ) {
                                         Text(
-                                            "${currencyFormat.format(client.customHourlyRate)}/h",
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            text = "Lojas / Filiais (${client.branches.size}): ${client.branches.joinToString(" • ")}",
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                             fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
+                                            fontWeight = FontWeight.Medium,
                                             color = BelottoBluePrimary
                                         )
                                     }
                                 }
-                            }
 
-                            if (client.document.isNotBlank()) {
-                                Text("CNPJ/CPF: ${client.document}", fontSize = 12.sp, color = Color(0xFF64748B))
-                            }
-                            if (client.phone.isNotBlank() || client.email.isNotBlank()) {
-                                Text(
-                                    listOf(client.phone, client.email).filter { it.isNotBlank() }.joinToString(" • "),
-                                    fontSize = 12.sp,
-                                    color = Color(0xFF64748B)
-                                )
-                            }
-                            if (client.address.isNotBlank()) {
-                                Text("Endereço: ${client.address}", fontSize = 11.sp, color = Color(0xFF94A3B8))
-                            }
-                            if (client.branches.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(4.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = Color(0xFFF0F9FF),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFBAE6FD))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "Lojas / Filiais (${client.branches.size}): ${client.branches.joinToString(" • ")}",
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = BelottoBluePrimary
-                                    )
+                                    if (clientContracts.isNotEmpty()) {
+                                        val firstContract = clientContracts.first()
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = StatusCompleted.copy(alpha = 0.14f),
+                                            modifier = Modifier.clickable {
+                                                activeSection = ClientsMainSection.CONTRACTS
+                                                searchQuery = client.name
+                                            }
+                                        ) {
+                                            Text(
+                                                text = "Contrato Fixo: ${firstContract.recurrenceSummary} • ${currencyFormat.format(clientContracts.sumOf { it.amount })}",
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFF047857)
+                                            )
+                                        }
+                                    } else {
+                                        Spacer(modifier = Modifier.width(1.dp))
+                                    }
+
+                                    TextButton(
+                                        onClick = {
+                                            editingContract = clientContracts.firstOrNull()
+                                            preselectedContractClient = client
+                                            showContractDialog = true
+                                        },
+                                        modifier = Modifier.testTag("button_client_contract_${client.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.DateRange,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            if (clientContracts.isNotEmpty()) "Ver Contrato" else "+ Contrato Fixo",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            } else {
+                ContractsAndInvoicesContent(
+                    contracts = contracts,
+                    contractInvoices = contractInvoices,
+                    clients = clients,
+                    searchQuery = searchQuery,
+                    onEditContract = { ctr ->
+                        editingContract = ctr
+                        preselectedContractClient = null
+                        showContractDialog = true
+                    },
+                    onGenerateInvoiceClick = { ctr ->
+                        generateInvoiceTargetContract = ctr
+                    },
+                    onSendInvoiceClick = { inv ->
+                        sendDialogInvoice = inv
+                    },
+                    onToggleInvoicePaid = { inv, paid ->
+                        onToggleContractInvoicePaid(inv, paid) { updatedInv ->
+                            if (paid) {
+                                receiptDialogInvoice = updatedInv
+                            }
+                        }
+                    },
+                    onOpenReceiptClick = { inv ->
+                        receiptDialogInvoice = inv
+                    },
+                    onOpenOverdueAlertClick = { inv ->
+                        overdueAlertDialogInvoice = inv
+                    },
+                    onDeleteInvoice = onDeleteContractInvoice,
+                    onProcessDueInvoices = onProcessDueContractInvoices
+                )
             }
         }
     }
@@ -185,6 +429,90 @@ fun ClientsScreen(
             }
         )
     }
+
+    if (showContractDialog) {
+        ContractEditDialog(
+            contract = editingContract,
+            clients = clients,
+            preselectedClient = preselectedContractClient,
+            nextContractNumber = nextContractNumber,
+            onDismiss = { showContractDialog = false },
+            onSave = { saved ->
+                onSaveContract(saved)
+                showContractDialog = false
+            },
+            onDelete = { contractId ->
+                onDeleteContract(contractId)
+                showContractDialog = false
+            }
+        )
+    }
+
+    generateInvoiceTargetContract?.let { targetContract ->
+        GenerateContractInvoiceDialog(
+            contract = targetContract,
+            sales = sales,
+            onDismiss = { generateInvoiceTargetContract = null },
+            onConfirm = { advanceCycle, customAmount, customRef, customDueDate, includedSales ->
+                generateInvoiceTargetContract = null
+                onGenerateContractInvoice(
+                    targetContract,
+                    advanceCycle,
+                    customAmount,
+                    customRef,
+                    customDueDate,
+                    includedSales
+                ) { createdInvoice ->
+                    sendDialogInvoice = createdInvoice
+                }
+            }
+        )
+    }
+
+    sendDialogInvoice?.let { inv ->
+        val latestInv = contractInvoices.firstOrNull { it.id == inv.id } ?: inv
+        ContractInvoiceSendDialog(
+            invoice = latestInv,
+            clients = clients,
+            tickets = tickets,
+            sales = sales,
+            companyProfile = companyProfile,
+            onInvoiceSent = onContractInvoiceSent,
+            onUpdateInvoiceEmails = onUpdateContractInvoiceEmails,
+            onUpdateInvoiceAttachments = onUpdateContractInvoiceAttachments,
+            onUpdateInvoiceIncludedSales = onUpdateContractInvoiceIncludedSales,
+            onDismiss = { sendDialogInvoice = null }
+        )
+    }
+
+    receiptDialogInvoice?.let { rInv ->
+        val latestReceiptInv = contractInvoices.firstOrNull { it.id == rInv.id } ?: rInv
+        ContractReceiptShareDialog(
+            invoice = latestReceiptInv,
+            clients = clients,
+            companyProfile = companyProfile,
+            onUpdateInvoiceEmails = onUpdateContractInvoiceEmails,
+            onDismiss = { receiptDialogInvoice = null }
+        )
+    }
+
+    overdueAlertDialogInvoice?.let { oInv ->
+        val latestOverdueInv = contractInvoices.firstOrNull { it.id == oInv.id } ?: oInv
+        ContractOverdueAlertDialog(
+            invoice = latestOverdueInv,
+            clients = clients,
+            companyProfile = companyProfile,
+            onNoticeSent = onContractInvoiceSent,
+            onMarkPaid = { inv ->
+                overdueAlertDialogInvoice = null
+                onToggleContractInvoicePaid(inv, true) { updatedInv ->
+                    receiptDialogInvoice = updatedInv
+                }
+            },
+            onUpdateInvoiceEmails = onUpdateContractInvoiceEmails,
+            onDismiss = { overdueAlertDialogInvoice = null }
+        )
+    }
 }
 
 @Composable
@@ -194,6 +522,7 @@ private fun ClientDialog(
     onSave: (Client) -> Unit,
     onDelete: (Long) -> Unit
 ) {
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     var name by remember { mutableStateOf(client?.name ?: "") }
     var document by remember { mutableStateOf(client?.document ?: "") }
@@ -204,7 +533,19 @@ private fun ClientDialog(
     var newBranchInput by remember { mutableStateOf("") }
     var customRate by remember { mutableStateOf(client?.customHourlyRate?.toString() ?: "") }
     var notes by remember { mutableStateOf(client?.notes ?: "") }
+    var logoFilePath by remember { mutableStateOf(client?.logoFilePath) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+
+    val logoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val savedPath = PhotoHelper.saveClientLogoToFile(context, uri)
+            if (savedPath != null) {
+                logoFilePath = savedPath
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = {
@@ -220,6 +561,91 @@ private fun ClientDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                // Client Logo Picker Section
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFFF8FAFC),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val validLogoFile = logoFilePath?.let { File(it) }?.takeIf { it.exists() }
+                        Surface(
+                            modifier = Modifier.size(56.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.White,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFCBD5E1))
+                        ) {
+                            if (validLogoFile != null) {
+                                AsyncImage(
+                                    model = validLogoFile,
+                                    contentDescription = "Logo do cliente",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(4.dp)
+                                )
+                            } else {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    Icon(
+                                        imageVector = Icons.Default.AddCircle,
+                                        contentDescription = "Sem logo cadastrada",
+                                        tint = Color(0xFF94A3B8),
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Logo do Cliente",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                color = Color(0xFF1E293B)
+                            )
+                            Text(
+                                text = "Aparece nas faturas e relatórios PDF.",
+                                fontSize = 11.sp,
+                                color = Color(0xFF64748B)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        logoPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 36.dp)
+                                        .testTag("button_pick_client_logo"),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(if (validLogoFile != null) "Trocar Logo" else "Escolher Logo", fontSize = 11.5.sp)
+                                }
+                                if (validLogoFile != null) {
+                                    TextButton(
+                                        onClick = { logoFilePath = null },
+                                        modifier = Modifier
+                                            .heightIn(min = 36.dp)
+                                            .testTag("button_remove_client_logo"),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("Remover", fontSize = 11.5.sp, color = Color(0xFFEF4444))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -368,7 +794,8 @@ private fun ClientDialog(
                             branches = finalBranches,
                             customHourlyRate = customRate.toDoubleOrNull(),
                             notes = notes.trim(),
-                            createdAt = client?.createdAt ?: System.currentTimeMillis()
+                            createdAt = client?.createdAt ?: System.currentTimeMillis(),
+                            logoFilePath = logoFilePath?.takeIf { it.isNotBlank() }
                         )
                         onSave(toSave)
                     }

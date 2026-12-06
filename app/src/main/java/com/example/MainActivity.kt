@@ -5,7 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -29,6 +29,7 @@ import com.example.ui.screens.*
 import com.example.ui.theme.BelottoBluePrimary
 import com.example.ui.theme.BelottoTechTheme
 import com.example.ui.viewmodel.MainViewModel
+import com.example.util.AppSecurityManager
 import com.example.util.BackupManager
 
 import android.widget.Toast
@@ -38,22 +39,35 @@ import androidx.compose.ui.unit.sp
 enum class AppTab(val title: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
     DASHBOARD("Chamados", Icons.Default.List),
     QUOTES("Orçamentos", Icons.Default.Create),
+    FINANCIAL("Financeiro", Icons.Default.ShoppingCart),
     REPORTS("Relatórios", Icons.Default.DateRange),
     CLIENTS("Clientes", Icons.Default.Person),
     SETTINGS("Ajustes", Icons.Default.Settings)
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
+    private val isAppLockedState = mutableStateOf(false)
+    private var backgroundedAtMillis: Long = 0L
 
     override fun onResume() {
         super.onResume()
+        val cfg = AppSecurityManager.loadConfig(this)
+        if (!cfg.isLockEnabled) {
+            isAppLockedState.value = false
+        } else if (cfg.lockOnBackground && AppSecurityManager.shouldLockAfterBackground(backgroundedAtMillis)) {
+            isAppLockedState.value = true
+        }
+        backgroundedAtMillis = 0L
         viewModel.syncRunningTimersToTickets()
+        viewModel.processDueContractInvoices()
+        viewModel.processDueSaleReminders()
     }
 
     override fun onStop() {
         super.onStop()
+        backgroundedAtMillis = System.currentTimeMillis()
         viewModel.syncRunningTimersToTickets()
     }
 
@@ -61,21 +75,35 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         viewModel.handleIncomingShareIntent(intent, this)
+        viewModel.handleNotificationIntent(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        isAppLockedState.value = AppSecurityManager.loadConfig(this).isLockEnabled
 
         // Schedule daily automatic JSON backup per user request
         BackupManager.scheduleDailyBackup(applicationContext)
 
         // Handle incoming share from WhatsApp Business or other apps
         viewModel.handleIncomingShareIntent(intent, this)
+        viewModel.handleNotificationIntent(intent)
 
         setContent {
             BelottoTechTheme {
                 val context = LocalContext.current
+                val securityConfig by AppSecurityManager.configFlow(context)
+                    .collectAsStateWithLifecycle(initialValue = AppSecurityManager.loadConfig(context))
+                val isAppLocked by isAppLockedState
+
+                if (securityConfig.isLockEnabled && isAppLocked) {
+                    AppLockScreen(
+                        securityConfig = securityConfig,
+                        onUnlocked = { isAppLockedState.value = false }
+                    )
+                    return@BelottoTechTheme
+                }
 
                 // Request POST_NOTIFICATIONS permission on Android 13+
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -99,17 +127,25 @@ class MainActivity : ComponentActivity() {
                 val quotes by viewModel.quotes.collectAsStateWithLifecycle()
                 val companyProfile by viewModel.companyProfile.collectAsStateWithLifecycle()
                 val notifications by viewModel.notifications.collectAsStateWithLifecycle()
+                val contracts by viewModel.contracts.collectAsStateWithLifecycle()
+                val contractInvoices by viewModel.contractInvoices.collectAsStateWithLifecycle()
+                val sales by viewModel.sales.collectAsStateWithLifecycle()
                 val timerState by viewModel.timerState.collectAsStateWithLifecycle()
                 val timersMap by viewModel.timersMap.collectAsStateWithLifecycle()
                 val pendingSharedDraft by viewModel.pendingSharedTicketDraft.collectAsStateWithLifecycle()
+                val pendingAutoSendInvoiceId by viewModel.pendingAutoSendInvoiceId.collectAsStateWithLifecycle()
+                val pendingOverdueAlertInvoiceId by viewModel.pendingOverdueAlertInvoiceId.collectAsStateWithLifecycle()
+                val pendingSaleReminderId by viewModel.pendingSaleReminderId.collectAsStateWithLifecycle()
 
                 var currentTab by remember { mutableStateOf(AppTab.DASHBOARD) }
+                var financialInitialSubTab by remember { mutableStateOf(FinancialSubTab.RECEBIMENTOS) }
                 var selectedTicketId by remember { mutableStateOf<Long?>(null) }
                 var invoiceTicketId by remember { mutableStateOf<Long?>(null) }
                 var editingTicket by remember { mutableStateOf<Ticket?>(null) }
                 var showTicketDialog by remember { mutableStateOf(false) }
                 var showNotificationsDialog by remember { mutableStateOf(false) }
                 var openNewQuoteSignal by remember { mutableIntStateOf(0) }
+                var mainReceiptDialogInvoice by remember { mutableStateOf<com.example.data.model.ContractInvoice?>(null) }
 
                 LaunchedEffect(pendingSharedDraft) {
                     if (pendingSharedDraft != null) {
@@ -118,6 +154,15 @@ class MainActivity : ComponentActivity() {
                         invoiceTicketId = null
                         currentTab = AppTab.DASHBOARD
                         showTicketDialog = true
+                    }
+                }
+
+                LaunchedEffect(pendingSaleReminderId) {
+                    if (pendingSaleReminderId != null) {
+                        selectedTicketId = null
+                        invoiceTicketId = null
+                        financialInitialSubTab = FinancialSubTab.VENDAS
+                        currentTab = AppTab.FINANCIAL
                     }
                 }
 
@@ -142,7 +187,7 @@ class MainActivity : ComponentActivity() {
                                         label = {
                                             Text(
                                                 text = tab.title,
-                                                fontSize = 10.sp,
+                                                fontSize = 9.sp,
                                                 maxLines = 1,
                                                 softWrap = false,
                                                 overflow = TextOverflow.Ellipsis,
@@ -186,12 +231,22 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     invoiceTicket
                                 }
+                                val invoiceClient = clients.firstOrNull { c ->
+                                    (enrichedInvoiceTicket.clientId > 0L && c.id == enrichedInvoiceTicket.clientId) ||
+                                        c.name.equals(enrichedInvoiceTicket.clientName, ignoreCase = true)
+                                }
                                 InvoiceScreen(
                                     ticket = enrichedInvoiceTicket,
                                     companyProfile = companyProfile,
+                                    client = invoiceClient,
                                     onBack = { invoiceTicketId = null },
                                     onMarkPaid = {
-                                        viewModel.updateTicket(enrichedInvoiceTicket.copy(isPaid = true))
+                                        viewModel.updateTicket(
+                                            enrichedInvoiceTicket.copy(
+                                                isPaid = true,
+                                                paidAt = System.currentTimeMillis()
+                                            )
+                                        )
                                     },
                                     onUpdateTicket = { updated ->
                                         viewModel.updateTicket(updated)
@@ -237,6 +292,28 @@ class MainActivity : ComponentActivity() {
                                         onCreateQuoteClick = {
                                             currentTab = AppTab.QUOTES
                                             openNewQuoteSignal++
+                                        },
+                                        onOpenSalesClick = {
+                                            financialInitialSubTab = FinancialSubTab.VENDAS
+                                            currentTab = AppTab.FINANCIAL
+                                        }
+                                    )
+                                    AppTab.FINANCIAL -> FinancialScreen(
+                                        tickets = tickets,
+                                        contractInvoices = contractInvoices,
+                                        sales = sales,
+                                        clients = clients,
+                                        companyProfile = companyProfile,
+                                        nextSaleNumber = viewModel.getNextSaleNumber(),
+                                        initialSubTab = financialInitialSubTab,
+                                        externalOpenSaleId = pendingSaleReminderId,
+                                        onConsumeExternalSaleId = { viewModel.dismissSaleNotificationPrompt() },
+                                        onSaveSale = { viewModel.saveSale(it) },
+                                        onDeleteSale = { viewModel.deleteSale(it) },
+                                        onToggleSaleCashPaid = { s, paid -> viewModel.toggleSaleCashPaid(s, paid) },
+                                        onToggleSaleDownPaymentPaid = { s, paid -> viewModel.toggleSaleDownPaymentPaid(s, paid) },
+                                        onToggleSaleInstallmentPaid = { s, inst, paid ->
+                                            viewModel.toggleSaleInstallmentPaid(s, inst.id, paid)
                                         }
                                     )
                                     AppTab.QUOTES -> QuotesScreen(
@@ -245,6 +322,7 @@ class MainActivity : ComponentActivity() {
                                         companyProfile = companyProfile,
                                         nextQuoteNumber = viewModel.getNextQuoteNumber(),
                                         nextTicketNumber = viewModel.getNextTicketNumber(),
+                                        nextSaleNumber = viewModel.getNextSaleNumber(),
                                         externalOpenNewQuoteSignal = openNewQuoteSignal,
                                         onSaveQuote = { viewModel.saveQuote(it) },
                                         onDeleteQuote = { viewModel.deleteQuote(it) },
@@ -265,6 +343,27 @@ class MainActivity : ComponentActivity() {
                                                 selectedTicketId = createdTicket.id
                                             }
                                         },
+                                        onConfirmQuoteToSale = { quote, options ->
+                                            viewModel.confirmQuoteAndCreateSale(
+                                                quote = quote,
+                                                paymentType = options.paymentType,
+                                                paymentMethod = options.paymentMethod,
+                                                isCashPaid = options.isCashPaid,
+                                                downPayment = options.downPayment,
+                                                downPaymentPaid = options.downPaymentPaid,
+                                                installmentCount = options.installmentCount,
+                                                firstDueDate = options.firstDueDate,
+                                                remindersEnabled = options.remindersEnabled,
+                                                reminderLeadDays = options.reminderLeadDays
+                                            ) { approvedQuote, createdSale ->
+                                                Toast.makeText(
+                                                    context,
+                                                    "Orçamento ${approvedQuote.quoteNumber} aprovado! Venda ${createdSale.saleNumber} registrada.",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                                viewModel.openSaleInFinancial(createdSale.id)
+                                            }
+                                        },
                                         onOpenConvertedTicket = { ticketId ->
                                             if (tickets.any { it.id == ticketId }) {
                                                 selectedTicketId = ticketId
@@ -272,6 +371,17 @@ class MainActivity : ComponentActivity() {
                                                 Toast.makeText(
                                                     context,
                                                     "O chamado vinculado não foi encontrado.",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        },
+                                        onOpenConvertedSale = { saleId ->
+                                            if (sales.any { it.id == saleId }) {
+                                                viewModel.openSaleInFinancial(saleId)
+                                            } else {
+                                                Toast.makeText(
+                                                    context,
+                                                    "A venda vinculada não foi encontrada.",
                                                     Toast.LENGTH_SHORT
                                                 ).show()
                                             }
@@ -285,12 +395,49 @@ class MainActivity : ComponentActivity() {
                                     AppTab.CLIENTS -> ClientsScreen(
                                         clients = clients,
                                         onSaveClient = { viewModel.saveClient(it) },
-                                        onDeleteClient = { viewModel.deleteClient(it) }
+                                        onDeleteClient = { viewModel.deleteClient(it) },
+                                        tickets = tickets,
+                                        sales = sales,
+                                        contracts = contracts,
+                                        contractInvoices = contractInvoices,
+                                        companyProfile = companyProfile,
+                                        nextContractNumber = viewModel.getNextContractNumber(),
+                                        onSaveContract = { viewModel.saveContract(it) },
+                                        onDeleteContract = { viewModel.deleteContract(it) },
+                                        onGenerateContractInvoice = { contract, advanceCycle, customAmount, customRef, customDueDate, includedSales, onGenerated ->
+                                            viewModel.generateInvoiceForContract(
+                                                contract = contract,
+                                                advanceCycle = advanceCycle,
+                                                customAmount = customAmount,
+                                                customReferenceLabel = customRef,
+                                                customDueDate = customDueDate,
+                                                includedSales = includedSales,
+                                                onGenerated = onGenerated
+                                            )
+                                        },
+                                        onToggleContractInvoicePaid = { inv, paid, onUpdated ->
+                                            viewModel.markContractInvoicePaid(inv, paid, onUpdated)
+                                        },
+                                        onContractInvoiceSent = { inv ->
+                                            viewModel.markContractInvoiceSent(inv)
+                                        },
+                                        onUpdateContractInvoiceEmails = { inv, emails ->
+                                            viewModel.updateContractInvoiceEmails(inv, emails)
+                                        },
+                                        onUpdateContractInvoiceAttachments = { inv, attachments ->
+                                            viewModel.updateContractInvoiceAttachments(inv, attachments)
+                                        },
+                                        onUpdateContractInvoiceIncludedSales = { inv, includedSales ->
+                                            viewModel.updateContractInvoiceIncludedSales(inv, includedSales)
+                                        },
+                                        onDeleteContractInvoice = { viewModel.deleteContractInvoice(it) },
+                                        onProcessDueContractInvoices = { viewModel.processDueContractInvoices() }
                                     )
                                     AppTab.SETTINGS -> SettingsScreen(
                                         companyProfile = companyProfile,
                                         viewModel = viewModel,
-                                        onSaveProfile = { viewModel.updateCompanyProfile(it) }
+                                        onSaveProfile = { viewModel.updateCompanyProfile(it) },
+                                        onLockNow = { isAppLockedState.value = true }
                                     )
                                 }
                             }
@@ -310,6 +457,7 @@ class MainActivity : ComponentActivity() {
                     TicketEditDialog(
                         ticket = editingTicket,
                         clients = clients,
+                        tickets = tickets,
                         defaultHourlyRate = companyProfile.defaultHourlyRate,
                         nextTicketNumber = viewModel.getNextTicketNumber(),
                         initialDraft = if (editingTicket == null) pendingSharedDraft else null,
@@ -340,6 +488,67 @@ class MainActivity : ComponentActivity() {
                             viewModel.clearAllNotifications()
                             showNotificationsDialog = false
                         }
+                    )
+                }
+
+                // Auto-Generated Contract Invoice Send Dialog (created 5 days before due date)
+                val autoSendInvoice = pendingAutoSendInvoiceId?.let { id ->
+                    contractInvoices.firstOrNull { it.id == id }
+                }
+                if (autoSendInvoice != null) {
+                    ContractInvoiceSendDialog(
+                        invoice = autoSendInvoice,
+                        clients = clients,
+                        tickets = tickets,
+                        sales = sales,
+                        companyProfile = companyProfile,
+                        onInvoiceSent = { inv -> viewModel.markContractInvoiceSent(inv) },
+                        onUpdateInvoiceEmails = { inv, emails ->
+                            viewModel.updateContractInvoiceEmails(inv, emails)
+                        },
+                        onUpdateInvoiceAttachments = { inv, attachments ->
+                            viewModel.updateContractInvoiceAttachments(inv, attachments)
+                        },
+                        onUpdateInvoiceIncludedSales = { inv, includedSales ->
+                            viewModel.updateContractInvoiceIncludedSales(inv, includedSales)
+                        },
+                        onDismiss = { viewModel.dismissAutoSendPrompt() }
+                    )
+                }
+
+                // 10+ Days Overdue Contract Invoice Alert Dialog (never sends to client unless technician confirms)
+                val overdueAlertInvoice = pendingOverdueAlertInvoiceId?.let { id ->
+                    contractInvoices.firstOrNull { it.id == id && !it.isPaid }
+                }
+                if (overdueAlertInvoice != null) {
+                    com.example.ui.screens.ContractOverdueAlertDialog(
+                        invoice = overdueAlertInvoice,
+                        clients = clients,
+                        companyProfile = companyProfile,
+                        onNoticeSent = { inv -> viewModel.markContractInvoiceSent(inv) },
+                        onMarkPaid = { inv ->
+                            viewModel.dismissOverdueAlertPrompt()
+                            viewModel.markContractInvoicePaid(inv, true) { updatedInv ->
+                                mainReceiptDialogInvoice = updatedInv
+                            }
+                        },
+                        onUpdateInvoiceEmails = { inv, emails ->
+                            viewModel.updateContractInvoiceEmails(inv, emails)
+                        },
+                        onDismiss = { viewModel.dismissOverdueAlertPrompt() }
+                    )
+                }
+
+                mainReceiptDialogInvoice?.let { rInv ->
+                    val latestReceiptInv = contractInvoices.firstOrNull { it.id == rInv.id } ?: rInv
+                    com.example.ui.screens.ContractReceiptShareDialog(
+                        invoice = latestReceiptInv,
+                        clients = clients,
+                        companyProfile = companyProfile,
+                        onUpdateInvoiceEmails = { inv, emails ->
+                            viewModel.updateContractInvoiceEmails(inv, emails)
+                        },
+                        onDismiss = { mainReceiptDialogInvoice = null }
                     )
                 }
             }

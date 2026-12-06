@@ -79,6 +79,7 @@ dependencies {
     // implementation(libs.androidx.material.icons.extended)
     implementation(libs.coil.compose)
     implementation(libs.play.services.auth)
+    implementation(libs.androidx.biometric)
 
     testImplementation(libs.junit)
     testImplementation(libs.androidx.junit)

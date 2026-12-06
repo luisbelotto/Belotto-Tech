@@ -35,10 +35,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.Client
+import com.example.data.model.sortedAlphabetically
 import com.example.data.model.CompanyProfile
 import com.example.data.model.Ticket
+import android.widget.Toast
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.List
 import com.example.data.model.TicketStatus
+import com.example.ui.components.BranchAttendanceChartCard
+import com.example.ui.components.MonthYearPickerDialog
 import com.example.ui.components.MonthlyPerformanceChart
+import com.example.ui.components.ProblemTypeChartsSection
+import com.example.ui.components.ProblemTypeOverviewChartCard
+import com.example.ui.components.aggregateTicketsByBranch
 import com.example.ui.theme.BackgroundLight
 import com.example.ui.theme.BelottoBluePrimary
 import com.example.ui.theme.BelottoCyanLight
@@ -46,6 +55,11 @@ import com.example.util.ExportHelper
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.*
+
+internal enum class ReportViewMode {
+    OVERVIEW,
+    PROBLEM_TYPE
+}
 
 internal enum class ReportPaymentFilter {
     ALL,
@@ -94,6 +108,10 @@ fun ReportsScreen(
     var selectedClientId by remember { mutableStateOf<Long?>(null) } // null = Todos os clientes
     var selectedBranch by remember { mutableStateOf<String?>(null) }
     var paymentFilter by remember { mutableStateOf(ReportPaymentFilter.ALL) }
+    var hideValues by remember { mutableStateOf(false) }
+    var reportViewMode by remember { mutableStateOf(ReportViewMode.OVERVIEW) }
+    var showExportDialog by remember { mutableStateOf(false) }
+    var showMonthPickerDialog by remember { mutableStateOf(false) }
     var expandedClientDropdown by remember { mutableStateOf(false) }
 
     val selectedClient = clients.firstOrNull { it.id == selectedClientId }
@@ -129,6 +147,7 @@ fun ReportsScreen(
             ReportPaymentFilter.PAID -> append(" • Pagos")
             ReportPaymentFilter.ALL -> Unit
         }
+        if (hideValues) append(" • Sem valores")
     }
 
     val periodAndClientFiltered = tickets.filter { ticket ->
@@ -154,6 +173,7 @@ fun ReportsScreen(
     val openInvoicesCount = periodAndClientFiltered.count { it.hasOpenInvoice }
     val paidInvoicesCount = periodAndClientFiltered.count { isTicketPaidInvoice(it) }
     val filtered = filterTicketsByPayment(periodAndClientFiltered, paymentFilter)
+    val hasBranchesInFiltered = remember(filtered) { aggregateTicketsByBranch(filtered).isNotEmpty() }
 
     val totalHoursSeconds = filtered.sumOf { it.workedSeconds }
     val totalRevenue = filtered.sumOf { it.totalAmount }
@@ -165,13 +185,8 @@ fun ReportsScreen(
                 title = { Text("Relatórios de Atendimento", fontWeight = FontWeight.Bold) },
                 actions = {
                     IconButton(
-                        onClick = {
-                            if (selectedClient != null) {
-                                ExportHelper.shareClientAttendanceReport(context, filtered, selectedClient, exportPeriodLabel, companyProfile)
-                            } else {
-                                ExportHelper.shareGeneralReport(context, filtered, exportPeriodLabel, companyProfile)
-                            }
-                        }
+                        onClick = { showExportDialog = true },
+                        modifier = Modifier.testTag("button_export_reports_menu")
                     ) {
                         Icon(Icons.Default.Share, contentDescription = "Exportar Relatório PDF")
                     }
@@ -286,7 +301,15 @@ fun ReportsScreen(
                                     )
                                 }
 
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("button_pick_report_month")
+                                        .clickable { showMonthPickerDialog = true }
+                                ) {
                                     Icon(
                                         Icons.Default.DateRange,
                                         contentDescription = null,
@@ -295,10 +318,16 @@ fun ReportsScreen(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "Período: $monthYearLabel",
+                                        text = "Mês: $monthYearLabel",
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color(0xFF0F172A)
+                                    )
+                                    Icon(
+                                        Icons.Default.ArrowDropDown,
+                                        contentDescription = "Escolher mês do relatório",
+                                        tint = BelottoBluePrimary,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
 
@@ -390,10 +419,39 @@ fun ReportsScreen(
                                 selectedLabelColor = Color(0xFF047857)
                             )
                         )
+
+                        FilterChip(
+                            selected = hideValues,
+                            onClick = { hideValues = !hideValues },
+                            modifier = Modifier.testTag("filter_hide_values"),
+                            leadingIcon = {
+                                if (hideValues) {
+                                    Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = BelottoBluePrimary
+                                    )
+                                }
+                            },
+                            label = {
+                                Text(
+                                    "Sem valores",
+                                    fontSize = 12.sp,
+                                    fontWeight = if (hideValues) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = BelottoCyanLight,
+                                selectedLabelColor = BelottoBluePrimary
+                            )
+                        )
                     }
 
                     // Client Selection (inline expandable card, avoids PopupWindow transaction issues)
-                    val currentClientName = clients.firstOrNull { it.id == selectedClientId }?.name ?: "Todos os Clientes (Geral)"
+                    val currentSelectedClient = clients.firstOrNull { it.id == selectedClientId }
+                    val currentClientName = currentSelectedClient?.name ?: "Todos os Clientes (Geral)"
+                    val currentClientLogo = currentSelectedClient?.logoFilePath?.let { java.io.File(it) }?.takeIf { it.exists() }
 
                     Card(
                         modifier = Modifier
@@ -417,12 +475,30 @@ fun ReportsScreen(
                                 modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    Icons.Default.Person,
-                                    contentDescription = null,
-                                    tint = BelottoBluePrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                if (currentClientLogo != null) {
+                                    Surface(
+                                        modifier = Modifier.size(34.dp),
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color(0xFFF8FAFC),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0))
+                                    ) {
+                                        coil.compose.AsyncImage(
+                                            model = currentClientLogo,
+                                            contentDescription = "Logo de $currentClientName",
+                                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(3.dp)
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        Icons.Default.Person,
+                                        contentDescription = null,
+                                        tint = BelottoBluePrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column {
                                     Text("Filtrar por Cliente", fontSize = 11.sp, color = Color(0xFF64748B))
@@ -493,9 +569,10 @@ fun ReportsScreen(
                                     }
                                 }
 
-                                clients.forEach { client ->
+                                clients.sortedAlphabetically().forEach { client ->
                                     HorizontalDivider(color = Color(0xFFF1F5F9))
                                     val isSelected = selectedClientId == client.id
+                                    val itemLogoFile = client.logoFilePath?.let { java.io.File(it) }?.takeIf { it.exists() }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -508,21 +585,44 @@ fun ReportsScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                client.name,
-                                                fontSize = 14.sp,
-                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                                color = if (isSelected) BelottoBluePrimary else Color(0xFF1E293B)
-                                            )
-                                            if (client.branches.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (itemLogoFile != null) {
+                                                Surface(
+                                                    modifier = Modifier.size(28.dp),
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = Color(0xFFF8FAFC),
+                                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0))
+                                                ) {
+                                                    coil.compose.AsyncImage(
+                                                        model = itemLogoFile,
+                                                        contentDescription = "Logo de ${client.name}",
+                                                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .padding(2.dp)
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    "Lojas/Filiais: ${client.branches.joinToString(", ")}",
-                                                    fontSize = 11.sp,
-                                                    color = BelottoBluePrimary
+                                                    client.name,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                    color = if (isSelected) BelottoBluePrimary else Color(0xFF1E293B)
                                                 )
-                                            } else if (client.document.isNotBlank()) {
-                                                Text(client.document, fontSize = 11.sp, color = Color(0xFF94A3B8))
+                                                if (client.branches.isNotEmpty()) {
+                                                    Text(
+                                                        "Lojas/Filiais: ${client.branches.joinToString(", ")}",
+                                                        fontSize = 11.sp,
+                                                        color = BelottoBluePrimary
+                                                    )
+                                                } else if (client.document.isNotBlank()) {
+                                                    Text(client.document, fontSize = 11.sp, color = Color(0xFF94A3B8))
+                                                }
                                             }
                                         }
                                         if (isSelected) {
@@ -569,35 +669,121 @@ fun ReportsScreen(
                 }
             }
 
+            // Report View Mode Selector (Visão Geral vs Gráficos por Tipo de Problema)
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    shape = RoundedCornerShape(14.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val isOverview = reportViewMode == ReportViewMode.OVERVIEW
+                        val isProblemType = reportViewMode == ReportViewMode.PROBLEM_TYPE
+
+                        Surface(
+                            onClick = { reportViewMode = ReportViewMode.OVERVIEW },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
+                                .testTag("tab_report_overview"),
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isOverview) BelottoCyanLight else Color.Transparent
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.List,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (isOverview) BelottoBluePrimary else Color(0xFF64748B)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Visão Geral",
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isOverview) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isOverview) BelottoBluePrimary else Color(0xFF475569)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = { reportViewMode = ReportViewMode.PROBLEM_TYPE },
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .heightIn(min = 44.dp)
+                                .testTag("tab_report_problem_type"),
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isProblemType) BelottoCyanLight else Color.Transparent
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.Build,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (isProblemType) BelottoBluePrimary else Color(0xFF64748B)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Por Tipo de Problema",
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isProblemType) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isProblemType) BelottoBluePrimary else Color(0xFF475569)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // KPI Cards
             item {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Card(
-                        modifier = Modifier.weight(1f),
-                        colors = CardDefaults.cardColors(containerColor = Color.White),
-                        shape = RoundedCornerShape(12.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0))
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(
-                                text = when (paymentFilter) {
-                                    ReportPaymentFilter.OPEN_INVOICES -> "Total em Aberto"
-                                    ReportPaymentFilter.PAID -> "Total Pago"
-                                    ReportPaymentFilter.ALL -> "Total Faturado"
-                                },
-                                fontSize = 11.sp,
-                                color = Color(0xFF64748B)
-                            )
-                            Text(
-                                text = currencyFormat.format(totalRevenue),
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = when (paymentFilter) {
-                                    ReportPaymentFilter.OPEN_INVOICES -> Color(0xFFB45309)
-                                    ReportPaymentFilter.PAID -> Color(0xFF047857)
-                                    ReportPaymentFilter.ALL -> BelottoBluePrimary
-                                }
-                            )
+                    if (!hideValues) {
+                        Card(
+                            modifier = Modifier.weight(1f),
+                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                            shape = RoundedCornerShape(12.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0))
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = when (paymentFilter) {
+                                        ReportPaymentFilter.OPEN_INVOICES -> "Total em Aberto"
+                                        ReportPaymentFilter.PAID -> "Total Pago"
+                                        ReportPaymentFilter.ALL -> "Total Faturado"
+                                    },
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF64748B)
+                                )
+                                Text(
+                                    text = currencyFormat.format(totalRevenue),
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = when (paymentFilter) {
+                                        ReportPaymentFilter.OPEN_INVOICES -> Color(0xFFB45309)
+                                        ReportPaymentFilter.PAID -> Color(0xFF047857)
+                                        ReportPaymentFilter.ALL -> BelottoBluePrimary
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -629,75 +815,121 @@ fun ReportsScreen(
                 }
             }
 
-            // Chart
-            item {
-                MonthlyPerformanceChart(tickets = filtered)
-            }
-
-            // Report Table
-            item {
-                Text("Detalhamento por Chamado", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            }
-
-            items(filtered) { ticket ->
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Color.White),
-                    shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(
-                        width = 1.dp,
-                        color = if (ticket.hasOpenInvoice) Color(0xFFF59E0B) else Color(0xFFE2E8F0)
+            if (reportViewMode == ReportViewMode.PROBLEM_TYPE) {
+                item {
+                    ProblemTypeChartsSection(
+                        tickets = filtered,
+                        includeValues = !hideValues,
+                        onExportProblemTypePdf = {
+                            val ok = ExportHelper.shareProblemTypeChartReport(
+                                context = context,
+                                tickets = filtered,
+                                client = selectedClient,
+                                periodLabel = exportPeriodLabel,
+                                company = companyProfile,
+                                includeValues = !hideValues
+                            )
+                            if (!ok) {
+                                Toast.makeText(
+                                    context,
+                                    "Não há chamados suficientes para gerar o relatório.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
                     )
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("${ticket.ticketNumber} • ${ticket.clientName}", fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                            Text(
-                                currencyFormat.format(ticket.totalAmount),
-                                fontWeight = FontWeight.Bold,
-                                color = if (ticket.hasOpenInvoice) Color(0xFFB45309) else BelottoBluePrimary
-                            )
-                        }
-                        if (ticket.clientBranch.isNotBlank()) {
-                            Text(
-                                text = "Loja / Filial: ${ticket.clientBranch}",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = BelottoBluePrimary
-                            )
-                        }
-                        Text(ticket.title, fontSize = 12.sp, color = Color(0xFF475569))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Duração: ${ticket.formattedDuration}", fontSize = 11.sp, color = Color(0xFF94A3B8))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                if (ticket.hasOpenInvoice) {
-                                    Surface(
-                                        shape = RoundedCornerShape(4.dp),
-                                        color = Color(0xFFFEF3C7)
-                                    ) {
-                                        Text(
-                                            text = "Fatura em aberto",
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color(0xFFB45309)
-                                        )
-                                    }
-                                } else if (isTicketPaidInvoice(ticket)) {
-                                    Surface(
-                                        shape = RoundedCornerShape(4.dp),
-                                        color = Color(0xFFD1FAE5)
-                                    ) {
-                                        Text(
-                                            text = "Pago",
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color(0xFF047857)
-                                        )
-                                    }
+                }
+            } else {
+                // Chart: Monthly Performance
+                item {
+                    MonthlyPerformanceChart(tickets = filtered)
+                }
+
+                // Chart: Problem Types in General Attendance Overview
+                item {
+                    ProblemTypeOverviewChartCard(
+                        tickets = filtered,
+                        onOpenFullAnalysis = { reportViewMode = ReportViewMode.PROBLEM_TYPE }
+                    )
+                }
+
+                // Chart: Attendance by Branch (only shown when branches exist)
+                if (hasBranchesInFiltered) {
+                    item {
+                        BranchAttendanceChartCard(
+                            tickets = filtered,
+                            includeValues = !hideValues
+                        )
+                    }
+                }
+
+                // Report Table
+                item {
+                    Text("Detalhamento por Chamado", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+
+                items(filtered) { ticket ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            width = 1.dp,
+                            color = if (ticket.hasOpenInvoice) Color(0xFFF59E0B) else Color(0xFFE2E8F0)
+                        )
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("${ticket.ticketNumber} • ${ticket.clientName}", fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                if (!hideValues) {
+                                    Text(
+                                        currencyFormat.format(ticket.totalAmount),
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (ticket.hasOpenInvoice) Color(0xFFB45309) else BelottoBluePrimary
+                                    )
                                 }
-                                Text(dateFormat.format(Date(ticket.createdAt)), fontSize = 11.sp, color = Color(0xFF94A3B8))
+                            }
+                            if (ticket.clientBranch.isNotBlank()) {
+                                Text(
+                                    text = "Loja / Filial: ${ticket.clientBranch}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = BelottoBluePrimary
+                                )
+                            }
+                            Text(ticket.title, fontSize = 12.sp, color = Color(0xFF475569))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Duração: ${ticket.formattedDuration}", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (ticket.hasOpenInvoice) {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = Color(0xFFFEF3C7)
+                                        ) {
+                                            Text(
+                                                text = "Fatura em aberto",
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFFB45309)
+                                            )
+                                        }
+                                    } else if (isTicketPaidInvoice(ticket)) {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = Color(0xFFD1FAE5)
+                                        ) {
+                                            Text(
+                                                text = "Pago",
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF047857)
+                                            )
+                                        }
+                                    }
+                                    Text(dateFormat.format(Date(ticket.createdAt)), fontSize = 11.sp, color = Color(0xFF94A3B8))
+                                }
                             }
                         }
                     }
@@ -708,5 +940,182 @@ fun ReportsScreen(
                 Spacer(modifier = Modifier.height(30.dp))
             }
         }
+    }
+
+    if (showExportDialog) {
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            containerColor = Color.White,
+            title = {
+                Text(
+                    text = "Exportar Relatório em PDF",
+                    fontWeight = FontWeight.Bold,
+                    color = BelottoBluePrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Escolha o formato de relatório que deseja gerar para os filtros selecionados:",
+                        fontSize = 13.sp,
+                        color = Color(0xFF475569)
+                    )
+
+                    Surface(
+                        onClick = { hideValues = !hideValues },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (hideValues) Color(0xFFF0F9FF) else Color(0xFFF8FAFC),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            if (hideValues) BelottoBluePrimary else Color(0xFFE2E8F0)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Gerar relatório sem valores",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = Color(0xFF0F172A)
+                                )
+                                Text(
+                                    text = "Ocultar valores monetários (R$) no PDF",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF64748B)
+                                )
+                            }
+                            Switch(
+                                checked = hideValues,
+                                onCheckedChange = { hideValues = it },
+                                modifier = Modifier.testTag("switch_export_without_values")
+                            )
+                        }
+                    }
+
+                    Card(
+                        onClick = {
+                            showExportDialog = false
+                            val ok = ExportHelper.shareProblemTypeChartReport(
+                                context = context,
+                                tickets = filtered,
+                                client = selectedClient,
+                                periodLabel = exportPeriodLabel,
+                                company = companyProfile,
+                                includeValues = !hideValues
+                            )
+                            if (!ok) {
+                                Toast.makeText(
+                                    context,
+                                    "Nenhum chamado encontrado para gerar o relatório com gráficos.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("export_option_problem_type_pdf"),
+                        colors = CardDefaults.cardColors(containerColor = BelottoCyanLight),
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF7DD3FC))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Gráficos por Tipo de Problema (PDF)",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = BelottoBluePrimary
+                            )
+                            Text(
+                                text = if (hideValues) {
+                                    "Gráfico de rosca, barras e tabela por categoria (sem valores)."
+                                } else {
+                                    "Gera gráfico de rosca, barras comparativas e tabela analítica por categoria."
+                                },
+                                fontSize = 11.sp,
+                                color = Color(0xFF334155)
+                            )
+                        }
+                    }
+
+                    Card(
+                        onClick = {
+                            showExportDialog = false
+                            if (selectedClient != null) {
+                                ExportHelper.shareClientAttendanceReport(
+                                    context = context,
+                                    tickets = filtered,
+                                    client = selectedClient,
+                                    periodLabel = exportPeriodLabel,
+                                    company = companyProfile,
+                                    includeValues = !hideValues
+                                )
+                            } else {
+                                ExportHelper.shareGeneralReport(
+                                    context = context,
+                                    tickets = filtered,
+                                    periodLabel = exportPeriodLabel,
+                                    company = companyProfile,
+                                    includeValues = !hideValues
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("export_option_standard_pdf"),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFFF8FAFC)),
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Relatório Geral / Atendimentos (PDF)",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = Color(0xFF0F172A)
+                            )
+                            Text(
+                                text = when {
+                                    hideValues && hasBranchesInFiltered ->
+                                        "Gráficos por tipo de problemas e por filial, mais atendimentos sem valores."
+                                    hideValues ->
+                                        "Gráfico por tipo de problemas e lista de atendimentos sem valores."
+                                    hasBranchesInFiltered ->
+                                        "Inclui gráficos por tipo de problemas e por filial, com horários e valores."
+                                    else ->
+                                        "Inclui gráfico por tipo de problemas e lista completa com horários e valores."
+                                },
+                                fontSize = 11.sp,
+                                color = Color(0xFF64748B)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showExportDialog = false }) {
+                    Text("Fechar")
+                }
+            }
+        )
+    }
+
+    if (showMonthPickerDialog) {
+        MonthYearPickerDialog(
+            initialMonth = selectedMonth,
+            initialYear = selectedYear,
+            onDismiss = { showMonthPickerDialog = false },
+            onSelectMonthYear = { month, year ->
+                selectedMonth = month
+                selectedYear = year
+                selectedPeriod = "MÊS"
+                showMonthPickerDialog = false
+            }
+        )
     }
 }

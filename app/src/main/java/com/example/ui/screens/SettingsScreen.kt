@@ -31,7 +31,14 @@ import com.example.ui.theme.BackgroundLight
 import com.example.ui.theme.BelottoBlueDark
 import com.example.ui.theme.BelottoBluePrimary
 import com.example.ui.theme.BelottoCyanLight
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.example.ui.viewmodel.MainViewModel
+import com.example.util.AppAuthMode
+import com.example.util.AppSecurityManager
+import com.example.util.BiometricAvailability
 import com.example.util.DriveAuthOutcome
 import com.example.util.GoogleDriveBackupHelper
 
@@ -40,7 +47,8 @@ import com.example.util.GoogleDriveBackupHelper
 fun SettingsScreen(
     companyProfile: CompanyProfile,
     viewModel: MainViewModel,
-    onSaveProfile: (CompanyProfile) -> Unit
+    onSaveProfile: (CompanyProfile) -> Unit,
+    onLockNow: () -> Unit = {}
 ) {
     val context = LocalContext.current
 
@@ -125,6 +133,328 @@ fun SettingsScreen(
                         color = BelottoBluePrimary
                     )
                 }
+            }
+
+            // Security / App Lock Card
+            val securityConfig by AppSecurityManager.configFlow(context)
+                .collectAsStateWithLifecycle(initialValue = AppSecurityManager.loadConfig(context))
+            val biometricAvailability = remember(context) {
+                AppSecurityManager.checkBiometricAvailability(context)
+            }
+            val canUseBiometrics = biometricAvailability == BiometricAvailability.AVAILABLE ||
+                AppSecurityManager.canUseDeviceCredentialOrBiometric(context)
+            var showPasswordSetupDialog by remember { mutableStateOf(false) }
+            var pendingEnableAfterPassword by remember { mutableStateOf(false) }
+
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("card_app_security_settings"),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, if (securityConfig.isLockEnabled) Color(0xFFBAE6FD) else Color(0xFFE2E8F0))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.Lock, contentDescription = null, tint = BelottoBluePrimary)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "Segurança ao Abrir o Aplicativo",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF1E293B)
+                                )
+                                Text(
+                                    text = if (securityConfig.isLockEnabled) {
+                                        "Ativo • ${securityConfig.authMode.label}"
+                                    } else {
+                                        "Desativado"
+                                    },
+                                    fontSize = 12.sp,
+                                    color = if (securityConfig.isLockEnabled) Color(0xFF059669) else Color(0xFF64748B)
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = securityConfig.isLockEnabled,
+                            onCheckedChange = { enable ->
+                                if (enable) {
+                                    val needsPassword = securityConfig.authMode != AppAuthMode.BIOMETRIC_ONLY &&
+                                        !securityConfig.hasPasswordConfigured
+                                    if (needsPassword) {
+                                        pendingEnableAfterPassword = true
+                                        showPasswordSetupDialog = true
+                                    } else if (securityConfig.authMode == AppAuthMode.BIOMETRIC_ONLY && !canUseBiometrics) {
+                                        Toast.makeText(
+                                            context,
+                                            "Biometria indisponível. Defina uma senha para ativar o bloqueio.",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                        pendingEnableAfterPassword = true
+                                        showPasswordSetupDialog = true
+                                    } else {
+                                        AppSecurityManager.updateSecuritySettings(
+                                            context = context,
+                                            isLockEnabled = true,
+                                            authMode = securityConfig.authMode,
+                                            lockOnBackground = securityConfig.lockOnBackground
+                                        )
+                                        Toast.makeText(context, "Bloqueio de segurança ativado!", Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    AppSecurityManager.updateSecuritySettings(
+                                        context = context,
+                                        isLockEnabled = false,
+                                        authMode = securityConfig.authMode,
+                                        lockOnBackground = securityConfig.lockOnBackground
+                                    )
+                                    Toast.makeText(context, "Bloqueio de segurança desativado.", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.testTag("switch_app_security_enabled")
+                        )
+                    }
+
+                    Text(
+                        text = "Proteja seus clientes, orçamentos, vendas e relatórios financeiros exigindo senha ou biometria ao abrir o aplicativo.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF64748B)
+                    )
+
+                    Text("Modo de Desbloqueio", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF334155))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AppAuthMode.values().forEach { mode ->
+                            val enabledOption = mode == AppAuthMode.PASSWORD_ONLY || canUseBiometrics
+                            FilterChip(
+                                selected = securityConfig.authMode == mode,
+                                enabled = enabledOption,
+                                onClick = {
+                                    if (mode != AppAuthMode.BIOMETRIC_ONLY && !securityConfig.hasPasswordConfigured) {
+                                        AppSecurityManager.updateSecuritySettings(
+                                            context = context,
+                                            isLockEnabled = securityConfig.isLockEnabled,
+                                            authMode = mode,
+                                            lockOnBackground = securityConfig.lockOnBackground
+                                        )
+                                        pendingEnableAfterPassword = securityConfig.isLockEnabled
+                                        showPasswordSetupDialog = true
+                                    } else {
+                                        AppSecurityManager.updateSecuritySettings(
+                                            context = context,
+                                            isLockEnabled = securityConfig.isLockEnabled,
+                                            authMode = mode,
+                                            lockOnBackground = securityConfig.lockOnBackground
+                                        )
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        text = when (mode) {
+                                            AppAuthMode.PASSWORD_ONLY -> "Senha"
+                                            AppAuthMode.BIOMETRIC_ONLY -> "Biometria"
+                                            AppAuthMode.BIOMETRIC_OR_PASSWORD -> "Biom. + Senha"
+                                        },
+                                        fontSize = 11.sp
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("chip_auth_mode_${mode.name}")
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = when (biometricAvailability) {
+                            BiometricAvailability.AVAILABLE -> "Leitor biométrico disponível neste dispositivo."
+                            BiometricAvailability.NONE_ENROLLED -> "Nenhuma biometria cadastrada no aparelho."
+                            else -> "Hardware biométrico não detectado neste aparelho."
+                        },
+                        fontSize = 11.sp,
+                        color = if (biometricAvailability == BiometricAvailability.AVAILABLE) Color(0xFF059669) else Color(0xFF64748B)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Bloquear ao sair do app (após 1 min em segundo plano)",
+                            fontSize = 12.sp,
+                            color = Color(0xFF334155),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = securityConfig.lockOnBackground,
+                            enabled = securityConfig.isLockEnabled,
+                            onCheckedChange = { checked ->
+                                AppSecurityManager.updateSecuritySettings(
+                                    context = context,
+                                    isLockEnabled = securityConfig.isLockEnabled,
+                                    authMode = securityConfig.authMode,
+                                    lockOnBackground = checked
+                                )
+                            },
+                            modifier = Modifier.testTag("switch_lock_on_background")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                pendingEnableAfterPassword = false
+                                showPasswordSetupDialog = true
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("button_configure_app_password"),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (securityConfig.hasPasswordConfigured) "Alterar Senha" else "Definir Senha", fontSize = 12.sp)
+                        }
+
+                        if (securityConfig.isLockEnabled) {
+                            Button(
+                                onClick = onLockNow,
+                                colors = ButtonDefaults.buttonColors(containerColor = BelottoBluePrimary),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("button_lock_app_now"),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Bloquear Agora", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showPasswordSetupDialog) {
+                var pwd by remember { mutableStateOf("") }
+                var confirmPwd by remember { mutableStateOf("") }
+                var errorPwd by remember { mutableStateOf<String?>(null) }
+
+                AlertDialog(
+                    onDismissRequest = {
+                        showPasswordSetupDialog = false
+                        pendingEnableAfterPassword = false
+                    },
+                    title = {
+                        Text(
+                            text = if (securityConfig.hasPasswordConfigured) "Alterar Senha de Acesso" else "Definir Senha de Acesso",
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Informe uma senha com pelo menos 4 caracteres para proteger o acesso ao aplicativo.",
+                                fontSize = 12.sp,
+                                color = Color(0xFF64748B)
+                            )
+                            OutlinedTextField(
+                                value = pwd,
+                                onValueChange = {
+                                    pwd = it
+                                    errorPwd = null
+                                },
+                                label = { Text("Nova Senha") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("input_setup_password")
+                            )
+                            OutlinedTextField(
+                                value = confirmPwd,
+                                onValueChange = {
+                                    confirmPwd = it
+                                    errorPwd = null
+                                },
+                                label = { Text("Confirmar Senha") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("input_confirm_password")
+                            )
+                            if (!errorPwd.isNullOrBlank()) {
+                                Text(errorPwd ?: "", fontSize = 12.sp, color = Color(0xFFDC2626))
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                if (pwd.length < 4) {
+                                    errorPwd = "A senha deve ter ao menos 4 caracteres."
+                                    return@Button
+                                }
+                                if (pwd != confirmPwd) {
+                                    errorPwd = "As senhas não coincidem."
+                                    return@Button
+                                }
+                                val ok = AppSecurityManager.setPassword(context, pwd)
+                                if (ok) {
+                                    val nextMode = if (securityConfig.authMode == AppAuthMode.BIOMETRIC_ONLY && !canUseBiometrics) {
+                                        AppAuthMode.PASSWORD_ONLY
+                                    } else {
+                                        securityConfig.authMode
+                                    }
+                                    AppSecurityManager.updateSecuritySettings(
+                                        context = context,
+                                        isLockEnabled = if (pendingEnableAfterPassword) true else securityConfig.isLockEnabled,
+                                        authMode = nextMode,
+                                        lockOnBackground = securityConfig.lockOnBackground
+                                    )
+                                    Toast.makeText(context, "Senha salva com sucesso!", Toast.LENGTH_SHORT).show()
+                                    showPasswordSetupDialog = false
+                                    pendingEnableAfterPassword = false
+                                } else {
+                                    errorPwd = "Não foi possível salvar a senha."
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = BelottoBluePrimary),
+                            modifier = Modifier.testTag("button_save_app_password")
+                        ) {
+                            Text("Salvar Senha")
+                        }
+                    },
+                    dismissButton = {
+                        OutlinedButton(onClick = {
+                            showPasswordSetupDialog = false
+                            pendingEnableAfterPassword = false
+                        }) {
+                            Text("Cancelar")
+                        }
+                    }
+                )
             }
 
             // Backup & Restore Section (User requirement: fazer e restaurar o backup do app)
@@ -443,6 +773,123 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                    }
+
+                    // Google Drive notas_clientes Mapping Card
+                    var driveNotesConfig by remember { mutableStateOf(com.example.util.GoogleDriveNotesHelper.getConfig(context)) }
+                    var showDriveNotesBrowser by remember { mutableStateOf(false) }
+
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("card_google_drive_notas_clientes"),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (driveNotesConfig.isConnected) Color(0xFFF0F9FF) else Color(0xFFF8FAFC)
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            if (driveNotesConfig.isConnected) Color(0xFFBAE6FD) else Color(0xFFE2E8F0)
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Mapeamento Drive • Notas Fiscais",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = Color(0xFF0F172A)
+                                    )
+                                    Text(
+                                        text = "Pasta mapeada: ${driveNotesConfig.folderName}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = BelottoBluePrimary
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (driveNotesConfig.isConnected) Color(0xFFE0F2FE) else Color(0xFFE2E8F0)
+                                ) {
+                                    Text(
+                                        text = if (driveNotesConfig.isConnected) "Mapeado" else "Não conectado",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (driveNotesConfig.isConnected) BelottoBluePrimary else Color(0xFF475569),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            if (driveNotesConfig.lastSyncTimestamp > 0L) {
+                                val notesSyncStr = java.text.SimpleDateFormat(
+                                    "dd/MM/yyyy HH:mm",
+                                    java.util.Locale("pt", "BR")
+                                ).format(java.util.Date(driveNotesConfig.lastSyncTimestamp))
+                                Text(
+                                    text = "Última sincronização: ${driveNotesConfig.lastFileCount} nota(s) listada(s) ($notesSyncStr)",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF0369A1)
+                                )
+                            } else {
+                                Text(
+                                    text = "Sincronize com a pasta \"${driveNotesConfig.folderName}\" (incluindo subpastas por cliente) para baixar notas fiscais para o aparelho.",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF64748B)
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = { showDriveNotesBrowser = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = BelottoBluePrimary),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("button_open_drive_notes_browser")
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Abrir & Baixar Notas", fontSize = 12.sp)
+                                }
+
+                                if (driveNotesConfig.isConnected) {
+                                    TextButton(
+                                        onClick = {
+                                            com.example.util.GoogleDriveNotesHelper.disconnect(context)
+                                            driveNotesConfig = com.example.util.GoogleDriveNotesHelper.getConfig(context)
+                                            Toast.makeText(context, "Mapeamento de notas desconectado.", Toast.LENGTH_SHORT).show()
+                                        }
+                                    ) {
+                                        Text("Desconectar", fontSize = 12.sp, color = Color(0xFFEF4444))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (showDriveNotesBrowser) {
+                        com.example.ui.components.GoogleDriveNotesBrowserDialog(
+                            onConfigUpdated = { driveNotesConfig = it },
+                            onDismiss = {
+                                driveNotesConfig = com.example.util.GoogleDriveNotesHelper.getConfig(context)
+                                showDriveNotesBrowser = false
+                            }
+                        )
                     }
 
                     // Local backups history

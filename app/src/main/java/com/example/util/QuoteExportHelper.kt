@@ -240,36 +240,41 @@ object QuoteExportHelper {
             paint.textSize = 11f
             canvas.drawText("DADOS DO CLIENTE & PROPOSTA", marginX, currentY, paint)
 
-            currentY += 15f
+            currentY += 8f
+            val quoteLogoTop = currentY
+            val quoteLogoOffsetX = ExportHelper.drawClientLogoLeftOfName(canvas, client, marginX, quoteLogoTop, boxSize = 40f)
+            val quoteClientTextX = marginX + quoteLogoOffsetX
+
+            currentY += 12f
             paint.typeface = Typeface.DEFAULT
             paint.textSize = 9f
             paint.color = Color.rgb(51, 65, 85)
-            canvas.drawText("Cliente: ${quote.clientName.ifBlank { client?.name ?: "Não informado" }}", marginX, currentY, paint)
+            canvas.drawText("Cliente: ${quote.clientName.ifBlank { client?.name ?: "Não informado" }}", quoteClientTextX, currentY, paint)
             val doc = client?.document.orEmpty()
             if (doc.isNotBlank()) {
-                canvas.drawText("CPF/CNPJ: $doc", marginX + 280f, currentY, paint)
+                canvas.drawText("CPF/CNPJ: $doc", maxOf(marginX + 280f, quoteClientTextX + 220f), currentY, paint)
             }
 
             if (quote.clientBranch.isNotBlank()) {
                 currentY += 13f
-                canvas.drawText("Loja / Filial: ${quote.clientBranch}", marginX, currentY, paint)
+                canvas.drawText("Loja / Filial: ${quote.clientBranch}", quoteClientTextX, currentY, paint)
             }
 
             val phone = quote.clientPhone.ifBlank { client?.phone ?: "" }
             val email = quote.clientEmail.ifBlank { client?.email ?: "" }
             if (phone.isNotBlank() || email.isNotBlank()) {
                 currentY += 13f
-                canvas.drawText("Telefone: ${phone.ifBlank { "-" }} | E-mail: ${email.ifBlank { "-" }}", marginX, currentY, paint)
+                canvas.drawText("Telefone: ${phone.ifBlank { "-" }} | E-mail: ${email.ifBlank { "-" }}", quoteClientTextX, currentY, paint)
             }
 
             currentY += 13f
-            canvas.drawText("Assunto: ${quote.title}", marginX, currentY, paint)
+            canvas.drawText("Assunto: ${quote.title}", quoteClientTextX, currentY, paint)
 
             currentY += 13f
             val equipStr = quote.equipment.ifBlank { "Não especificado" }
-            canvas.drawText("Equipamento: $equipStr | Categoria: ${quote.category}", marginX, currentY, paint)
+            canvas.drawText("Equipamento: $equipStr | Categoria: ${quote.category}", quoteClientTextX, currentY, paint)
 
-            currentY += 22f
+            currentY = maxOf(currentY + 20f, if (quoteLogoOffsetX > 0f) quoteLogoTop + 52f else currentY + 20f)
 
             // 4. Services & Values Table
             fun drawTableHeader(yPos: Float): Float {

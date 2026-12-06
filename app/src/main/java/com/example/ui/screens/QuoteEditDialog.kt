@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.Client
+import com.example.data.model.sortedAlphabetically
 import com.example.data.model.Quote
 import com.example.data.model.QuoteItem
 import com.example.data.model.QuoteStatus
@@ -232,7 +233,7 @@ fun QuoteEditDialog(
                                     expandedClients = false
                                 }
                             )
-                            clients.forEach { client ->
+                            clients.sortedAlphabetically().forEach { client ->
                                 DropdownMenuItem(
                                     text = {
                                         Column {

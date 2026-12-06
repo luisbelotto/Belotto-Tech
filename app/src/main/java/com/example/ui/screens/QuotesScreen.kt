@@ -23,16 +23,46 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.input.KeyboardType
 import com.example.data.model.Client
 import com.example.data.model.CompanyProfile
 import com.example.data.model.Quote
 import com.example.data.model.QuoteStatus
+import com.example.data.model.SaleBillingHelper
+import com.example.data.model.SalePaymentMethod
+import com.example.data.model.SalePaymentType
 import com.example.ui.theme.*
 import com.example.util.QuoteExportHelper
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+enum class QuoteApprovalTarget {
+    TICKET,
+    SALE
+}
+
+data class QuoteSaleConversionOptions(
+    val paymentType: SalePaymentType = SalePaymentType.A_VISTA,
+    val paymentMethod: SalePaymentMethod = SalePaymentMethod.PIX,
+    val isCashPaid: Boolean = false,
+    val downPayment: Double = 0.0,
+    val downPaymentPaid: Boolean = true,
+    val installmentCount: Int = 2,
+    val firstDueDate: Long = Calendar.getInstance().apply {
+        add(Calendar.DAY_OF_MONTH, 30)
+        set(Calendar.HOUR_OF_DAY, 9)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis,
+    val remindersEnabled: Boolean = true,
+    val reminderLeadDays: Int = SaleBillingHelper.DEFAULT_REMINDER_LEAD_DAYS
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,12 +72,15 @@ fun QuotesScreen(
     companyProfile: CompanyProfile,
     nextQuoteNumber: String,
     nextTicketNumber: String,
+    nextSaleNumber: String = "#VND-1001",
     externalOpenNewQuoteSignal: Int = 0,
     onSaveQuote: (Quote) -> Unit,
     onDeleteQuote: (Long) -> Unit,
     onUpdateQuoteStatus: (Quote, QuoteStatus) -> Unit,
     onConfirmQuoteToTicket: (Quote, Boolean, Boolean) -> Unit,
-    onOpenConvertedTicket: (Long) -> Unit
+    onConfirmQuoteToSale: (Quote, QuoteSaleConversionOptions) -> Unit = { _, _ -> },
+    onOpenConvertedTicket: (Long) -> Unit,
+    onOpenConvertedSale: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("pt", "BR")) }
@@ -95,7 +128,7 @@ fun QuotesScreen(
                     Column {
                         Text("Orçamentos", fontWeight = FontWeight.Bold)
                         Text(
-                            text = "Propostas comerciais e conversão em chamados",
+                            text = "Propostas comerciais • converter em chamado ou venda",
                             fontSize = 11.sp,
                             color = Color(0xFF64748B)
                         )
@@ -260,6 +293,7 @@ fun QuotesScreen(
                         onSend = { quoteToSend = quote },
                         onConfirm = { quoteToConfirm = quote },
                         onOpenTicket = { ticketId -> onOpenConvertedTicket(ticketId) },
+                        onOpenSale = { saleId -> onOpenConvertedSale(saleId) },
                         onMarkRefused = { onUpdateQuoteStatus(quote, QuoteStatus.RECUSADO) },
                         onReopenPending = { onUpdateQuoteStatus(quote, QuoteStatus.PENDENTE) },
                         onDelete = { quoteToDelete = quote }
@@ -394,10 +428,46 @@ fun QuotesScreen(
         )
     }
 
-    // Confirm Quote -> Convert to Ticket Dialog
+    // Confirm Quote -> Convert to Ticket or Sale Dialog
     if (quoteToConfirm != null) {
         val target = quoteToConfirm!!
+        var approvalTarget by remember(target.id) { mutableStateOf(QuoteApprovalTarget.TICKET) }
         var startTimerNow by remember(target.id) { mutableStateOf(false) }
+
+        var salePaymentType by remember(target.id) { mutableStateOf(SalePaymentType.A_VISTA) }
+        var salePaymentMethod by remember(target.id) { mutableStateOf(SalePaymentMethod.PIX) }
+        var saleIsCashPaid by remember(target.id) { mutableStateOf(false) }
+        var saleDownPaymentText by remember(target.id) { mutableStateOf("") }
+        var saleDownPaymentPaid by remember(target.id) { mutableStateOf(true) }
+        var saleInstallmentCount by remember(target.id) { mutableIntStateOf(2) }
+        var saleFirstDueDate by remember(target.id) {
+            mutableLongStateOf(
+                Calendar.getInstance().apply {
+                    add(Calendar.DAY_OF_MONTH, 30)
+                    set(Calendar.HOUR_OF_DAY, 9)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+            )
+        }
+        var saleRemindersEnabled by remember(target.id) { mutableStateOf(true) }
+        var showDueDatePicker by remember { mutableStateOf(false) }
+
+        val parsedDownPayment = (saleDownPaymentText.replace(',', '.').toDoubleOrNull() ?: 0.0)
+            .coerceIn(0.0, target.totalAmount)
+        val previewInstallments = remember(salePaymentType, target.totalAmount, parsedDownPayment, saleInstallmentCount, saleFirstDueDate) {
+            if (salePaymentType == SalePaymentType.PARCELADO) {
+                SaleBillingHelper.generateInstallments(
+                    totalAmount = target.totalAmount,
+                    downPayment = parsedDownPayment,
+                    installmentCount = saleInstallmentCount,
+                    firstDueDate = saleFirstDueDate
+                )
+            } else {
+                emptyList()
+            }
+        }
 
         AlertDialog(
             onDismissRequest = { quoteToConfirm = null },
@@ -405,16 +475,17 @@ fun QuotesScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF10B981))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Confirmar Orçamento?", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text("Aprovar Orçamento", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Ao confirmar ${target.quoteNumber} (${target.clientName}), ele será aprovado e convertido automaticamente no chamado $nextTicketNumber.",
-                        fontSize = 13.sp,
-                        color = Color(0xFF334155)
-                    )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = Color(0xFFF8FAFC),
@@ -424,11 +495,17 @@ fun QuotesScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
+                            Text(
+                                text = "${target.quoteNumber} • ${target.clientName}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF64748B)
+                            )
                             Text(target.title, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF0F172A))
                             Text(
-                                text = "${target.items.size} serviço(s) • Total: ${currencyFormat.format(target.totalAmount)}",
+                                text = "${target.items.size} item(ns) • Total: ${currencyFormat.format(target.totalAmount)}",
                                 fontSize = 12.sp,
                                 color = BelottoBluePrimary,
                                 fontWeight = FontWeight.SemiBold
@@ -436,36 +513,310 @@ fun QuotesScreen(
                         }
                     }
 
+                    Text(
+                        text = "Converter orçamento aprovado em:",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = Color(0xFF1E293B)
+                    )
+
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { startTimerNow = !startTimerNow },
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Checkbox(
-                            checked = startTimerNow,
-                            onCheckedChange = { startTimerNow = it }
-                        )
+                        val ticketSelected = approvalTarget == QuoteApprovalTarget.TICKET
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { approvalTarget = QuoteApprovalTarget.TICKET }
+                                .testTag("option_approve_as_ticket"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (ticketSelected) Color(0xFFE0F2FE) else Color(0xFFF8FAFC),
+                            border = androidx.compose.foundation.BorderStroke(
+                                width = if (ticketSelected) 2.dp else 1.dp,
+                                color = if (ticketSelected) BelottoBluePrimary else Color(0xFFCBD5E1)
+                            )
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        Icons.Default.Build,
+                                        contentDescription = null,
+                                        tint = if (ticketSelected) BelottoBluePrimary else Color(0xFF64748B),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Chamado (OS)",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        color = if (ticketSelected) BelottoBluePrimary else Color(0xFF334155)
+                                    )
+                                }
+                                Text(
+                                    text = nextTicketNumber,
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF64748B)
+                                )
+                            }
+                        }
+
+                        val saleSelected = approvalTarget == QuoteApprovalTarget.SALE
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { approvalTarget = QuoteApprovalTarget.SALE }
+                                .testTag("option_approve_as_sale"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (saleSelected) Color(0xFFD1FAE5) else Color(0xFFF8FAFC),
+                            border = androidx.compose.foundation.BorderStroke(
+                                width = if (saleSelected) 2.dp else 1.dp,
+                                color = if (saleSelected) Color(0xFF059669) else Color(0xFFCBD5E1)
+                            )
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        Icons.Default.ShoppingCart,
+                                        contentDescription = null,
+                                        tint = if (saleSelected) Color(0xFF059669) else Color(0xFF64748B),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Venda",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        color = if (saleSelected) Color(0xFF065F46) else Color(0xFF334155)
+                                    )
+                                }
+                                Text(
+                                    text = nextSaleNumber,
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF64748B)
+                                )
+                            }
+                        }
+                    }
+
+                    if (approvalTarget == QuoteApprovalTarget.TICKET) {
                         Text(
-                            text = "Iniciar atendimento e cronômetro imediatamente",
+                            text = "Será aberto o chamado $nextTicketNumber com todos os serviços e valores do orçamento.",
                             fontSize = 12.sp,
-                            color = Color(0xFF334155)
+                            color = Color(0xFF475569)
                         )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { startTimerNow = !startTimerNow },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = startTimerNow,
+                                onCheckedChange = { startTimerNow = it }
+                            )
+                            Text(
+                                text = "Iniciar atendimento e cronômetro imediatamente",
+                                fontSize = 12.sp,
+                                color = Color(0xFF334155)
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "Será registrada a venda $nextSaleNumber no módulo Financeiro com os itens do orçamento.",
+                            fontSize = 12.sp,
+                            color = Color(0xFF475569)
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = salePaymentType == SalePaymentType.A_VISTA,
+                                onClick = { salePaymentType = SalePaymentType.A_VISTA },
+                                label = { Text("À Vista", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("chip_quote_sale_avista")
+                            )
+                            FilterChip(
+                                selected = salePaymentType == SalePaymentType.PARCELADO,
+                                onClick = { salePaymentType = SalePaymentType.PARCELADO },
+                                label = { Text("Parcelado", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("chip_quote_sale_parcelado")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SalePaymentMethod.values().forEach { method ->
+                                FilterChip(
+                                    selected = salePaymentMethod == method,
+                                    onClick = { salePaymentMethod = method },
+                                    label = { Text(method.label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+
+                        if (salePaymentType == SalePaymentType.A_VISTA) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { saleIsCashPaid = !saleIsCashPaid },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = saleIsCashPaid,
+                                    onCheckedChange = { saleIsCashPaid = it }
+                                )
+                                Text(
+                                    text = "Pagamento já recebido (marcar como pago)",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF334155)
+                                )
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = saleDownPaymentText,
+                                onValueChange = { saleDownPaymentText = it },
+                                label = { Text("Entrada opcional (R$)", fontSize = 12.sp) },
+                                placeholder = { Text("0.00") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (parsedDownPayment > 0.009) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { saleDownPaymentPaid = !saleDownPaymentPaid },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = saleDownPaymentPaid,
+                                        onCheckedChange = { saleDownPaymentPaid = it }
+                                    )
+                                    Text(
+                                        text = "Entrada já recebida",
+                                        fontSize = 12.sp,
+                                        color = Color(0xFF334155)
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text("Parcelas", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = Color(0xFF334155))
+                                    val firstInstVal = previewInstallments.firstOrNull()?.amount ?: 0.0
+                                    Text(
+                                        text = "${saleInstallmentCount}x de ${currencyFormat.format(firstInstVal)}",
+                                        fontSize = 11.sp,
+                                        color = Color(0xFF059669),
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    FilledTonalIconButton(
+                                        onClick = { if (saleInstallmentCount > 2) saleInstallmentCount-- },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Text("-", fontWeight = FontWeight.Bold)
+                                    }
+                                    Text(
+                                        text = "${saleInstallmentCount}x",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        modifier = Modifier.padding(horizontal = 10.dp)
+                                    )
+                                    FilledTonalIconButton(
+                                        onClick = { if (saleInstallmentCount < 36) saleInstallmentCount++ },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Text("+", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = { showDueDatePicker = true },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.DateRange, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("1º Vencimento: ${dateFormat.format(Date(saleFirstDueDate))}", fontSize = 12.sp)
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { saleRemindersEnabled = !saleRemindersEnabled },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = saleRemindersEnabled,
+                                    onCheckedChange = { saleRemindersEnabled = it }
+                                )
+                                Text(
+                                    text = "Gerar lembretes de cobrança das parcelas",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF334155)
+                                )
+                            }
+                        }
                     }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onConfirmQuoteToTicket(target, false, startTimerNow)
+                        if (approvalTarget == QuoteApprovalTarget.TICKET) {
+                            onConfirmQuoteToTicket(target, false, startTimerNow)
+                        } else {
+                            onConfirmQuoteToSale(
+                                target,
+                                QuoteSaleConversionOptions(
+                                    paymentType = salePaymentType,
+                                    paymentMethod = salePaymentMethod,
+                                    isCashPaid = saleIsCashPaid,
+                                    downPayment = parsedDownPayment,
+                                    downPaymentPaid = saleDownPaymentPaid,
+                                    installmentCount = saleInstallmentCount,
+                                    firstDueDate = saleFirstDueDate,
+                                    remindersEnabled = saleRemindersEnabled
+                                )
+                            )
+                        }
                         quoteToConfirm = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (approvalTarget == QuoteApprovalTarget.SALE) Color(0xFF059669) else BelottoBluePrimary
+                    ),
                     modifier = Modifier.testTag("button_confirm_convert_quote")
                 ) {
                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Confirmar e Abrir Chamado", fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (approvalTarget == QuoteApprovalTarget.SALE) "Aprovar e Gerar Venda" else "Aprovar e Abrir Chamado",
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             },
             dismissButton = {
@@ -474,6 +825,46 @@ fun QuotesScreen(
                 }
             }
         )
+
+        if (showDueDatePicker) {
+            val pickerState = rememberDatePickerState(initialSelectedDateMillis = saleFirstDueDate)
+            DatePickerDialog(
+                onDismissRequest = { showDueDatePicker = false },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pickerState.selectedDateMillis?.let { picked ->
+                                val utcCal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+                                    timeInMillis = picked
+                                }
+                                val localCal = Calendar.getInstance().apply {
+                                    set(
+                                        utcCal.get(Calendar.YEAR),
+                                        utcCal.get(Calendar.MONTH),
+                                        utcCal.get(Calendar.DAY_OF_MONTH),
+                                        9,
+                                        0,
+                                        0
+                                    )
+                                    set(Calendar.MILLISECOND, 0)
+                                }
+                                saleFirstDueDate = localCal.timeInMillis
+                            }
+                            showDueDatePicker = false
+                        }
+                    ) {
+                        Text("OK")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDueDatePicker = false }) {
+                        Text("Cancelar")
+                    }
+                }
+            ) {
+                DatePicker(state = pickerState)
+            }
+        }
     }
 
     // Delete Confirmation Dialog
@@ -563,6 +954,7 @@ private fun QuoteCard(
     onSend: () -> Unit,
     onConfirm: () -> Unit,
     onOpenTicket: (Long) -> Unit,
+    onOpenSale: (Long) -> Unit,
     onMarkRefused: () -> Unit,
     onReopenPending: () -> Unit,
     onDelete: () -> Unit
@@ -612,10 +1004,12 @@ private fun QuoteCard(
                     shape = RoundedCornerShape(6.dp),
                     color = statusColor.copy(alpha = 0.14f)
                 ) {
-                    val badgeLabel = if (quote.status == QuoteStatus.APROVADO && !quote.convertedTicketNumber.isNullOrBlank()) {
-                        "Aprovado • ${quote.convertedTicketNumber}"
-                    } else {
-                        quote.status.label
+                    val badgeLabel = when {
+                        quote.status == QuoteStatus.APROVADO && !quote.convertedTicketNumber.isNullOrBlank() ->
+                            "Aprovado • ${quote.convertedTicketNumber}"
+                        quote.status == QuoteStatus.APROVADO && !quote.convertedSaleNumber.isNullOrBlank() ->
+                            "Aprovado • ${quote.convertedSaleNumber}"
+                        else -> quote.status.label
                     }
                     Text(
                         text = badgeLabel,
@@ -741,6 +1135,21 @@ private fun QuoteCard(
                         Spacer(modifier = Modifier.width(5.dp))
                         Text("Abrir ${quote.convertedTicketNumber ?: "Chamado"}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
+                } else if (quote.convertedSaleId != null) {
+                    Button(
+                        onClick = { onOpenSale(quote.convertedSaleId) },
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .heightIn(min = 44.dp)
+                            .testTag("button_open_converted_sale_${quote.id}"),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F766E)),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.ShoppingCart, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Abrir ${quote.convertedSaleNumber ?: "Venda"}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                 } else if (quote.status != QuoteStatus.RECUSADO) {
                     Button(
                         onClick = onConfirm,
@@ -754,7 +1163,7 @@ private fun QuoteCard(
                     ) {
                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text("Confirmar OS", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Aprovar", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 } else {
                     OutlinedButton(

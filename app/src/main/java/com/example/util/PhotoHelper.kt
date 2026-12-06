@@ -66,4 +66,38 @@ object PhotoHelper {
             null
         }
     }
+
+    fun saveClientLogoToFile(context: Context, sourceUri: Uri): String? {
+        return try {
+            val storageDir = File(context.filesDir, "client_logos").apply { mkdirs() }
+            val uniqueSuffix = java.util.UUID.randomUUID().toString().take(8)
+            val targetFile = File(storageDir, "CLIENT_LOGO_${System.currentTimeMillis()}_$uniqueSuffix.png")
+
+            val decoded = context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                BitmapFactory.decodeStream(input)
+            } ?: return null
+
+            val maxDim = 512
+            val maxCurrentDim = maxOf(decoded.width, decoded.height)
+            val finalBitmap = if (maxCurrentDim > maxDim && maxCurrentDim > 0) {
+                val ratio = maxDim.toFloat() / maxCurrentDim.toFloat()
+                val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                    if (it != decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+
+            FileOutputStream(targetFile).use { out ->
+                finalBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            finalBitmap.recycle()
+            if (targetFile.exists() && targetFile.length() > 0L) targetFile.absolutePath else null
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
 }

@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.Client
+import com.example.data.model.sortedAlphabetically
 import com.example.data.model.Quote
 import com.example.data.model.Ticket
 import com.example.data.model.TicketPriority
@@ -43,11 +44,42 @@ import com.example.util.SharedTicketDraft
 import java.text.SimpleDateFormat
 import java.util.*
 
+internal fun resolveLastAttendedClient(
+    clients: List<Client>,
+    tickets: List<Ticket>
+): Client? {
+    val nonCancelledTickets = tickets.filter { it.status != TicketStatus.CANCELADO }
+    val candidates = nonCancelledTickets.ifEmpty { tickets }
+    val latestTicket = candidates.maxWithOrNull(
+        compareBy<Ticket> {
+            maxOf(it.completedAt ?: 0L, it.startedAt ?: 0L, it.createdAt)
+        }.thenBy { it.id }
+    )
+
+    if (latestTicket != null) {
+        val matched = clients.firstOrNull { it.id == latestTicket.clientId }
+            ?: latestTicket.clientName.takeIf { it.isNotBlank() }?.let { name ->
+                clients.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }
+            }
+        if (matched != null) return matched
+        if (latestTicket.clientName.isNotBlank()) {
+            return Client(
+                id = latestTicket.clientId,
+                name = latestTicket.clientName,
+                phone = latestTicket.clientPhone,
+                email = latestTicket.clientEmail
+            )
+        }
+    }
+    return clients.firstOrNull()
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TicketEditDialog(
     ticket: Ticket?,
     clients: List<Client>,
+    tickets: List<Ticket> = emptyList(),
     defaultHourlyRate: Double = 120.0,
     nextTicketNumber: String = "",
     initialDraft: SharedTicketDraft? = null,
@@ -62,25 +94,27 @@ fun TicketEditDialog(
 
     val defaultClient = if (ticket == null && initialDraft != null) {
         initialDraft.matchedClientId?.let { id -> clients.firstOrNull { it.id == id } }
+    } else if (ticket == null) {
+        resolveLastAttendedClient(clients = clients, tickets = tickets)
     } else {
         clients.firstOrNull()
     }
 
-    var clientName by remember(ticket?.id, initialDraft) {
+    var clientName by remember(ticket?.id, initialDraft, defaultClient?.id) {
         mutableStateOf(ticket?.clientName ?: (initialDraft?.matchedClientName ?: defaultClient?.name ?: ""))
     }
-    var clientId by remember(ticket?.id, initialDraft) {
+    var clientId by remember(ticket?.id, initialDraft, defaultClient?.id) {
         mutableStateOf(ticket?.clientId ?: (initialDraft?.matchedClientId ?: defaultClient?.id ?: 0L))
     }
-    var clientBranch by remember(ticket?.id, initialDraft) {
+    var clientBranch by remember(ticket?.id, initialDraft, defaultClient?.id) {
         mutableStateOf(
             ticket?.clientBranch ?: (initialDraft?.matchedBranch ?: defaultClient?.branches?.singleOrNull() ?: "")
         )
     }
-    var clientPhone by remember(ticket?.id, initialDraft) {
+    var clientPhone by remember(ticket?.id, initialDraft, defaultClient?.id) {
         mutableStateOf(ticket?.clientPhone ?: (initialDraft?.matchedPhone ?: defaultClient?.phone ?: ""))
     }
-    var clientEmail by remember(ticket?.id, initialDraft) {
+    var clientEmail by remember(ticket?.id, initialDraft, defaultClient?.id) {
         mutableStateOf(ticket?.clientEmail ?: (initialDraft?.matchedEmail ?: defaultClient?.email ?: ""))
     }
 
@@ -96,7 +130,7 @@ fun TicketEditDialog(
     }
     var priority by remember(ticket?.id, initialDraft) { mutableStateOf(ticket?.priority ?: TicketPriority.MEDIA) }
     var status by remember(ticket?.id, initialDraft) { mutableStateOf(ticket?.status ?: TicketStatus.ABERTO) }
-    var hourlyRate by remember(ticket?.id, initialDraft) {
+    var hourlyRate by remember(ticket?.id, initialDraft, defaultClient?.id) {
         mutableStateOf((ticket?.hourlyRate ?: initialDraft?.matchedHourlyRate ?: defaultClient?.customHourlyRate ?: defaultHourlyRate).toString())
     }
     val effectiveQuoteNumber = remember(ticket?.id, linkedQuote?.id) {
@@ -452,7 +486,7 @@ fun TicketEditDialog(
                                     .heightIn(max = 200.dp)
                                     .verticalScroll(rememberScrollState())
                             ) {
-                                clients.forEachIndexed { index, c ->
+                                clients.sortedAlphabetically().forEachIndexed { index, c ->
                                     val isSelected = clientId == c.id
                                     Row(
                                         modifier = Modifier

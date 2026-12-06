@@ -35,7 +35,9 @@ data class Quote(
     val createdAt: Long = System.currentTimeMillis(),
     val approvedAt: Long? = null,
     val convertedTicketId: Long? = null,
-    val convertedTicketNumber: String? = null
+    val convertedTicketNumber: String? = null,
+    val convertedSaleId: Long? = null,
+    val convertedSaleNumber: String? = null
 ) {
     val subtotalAmount: Double
         get() = items.sumOf { it.subtotal }

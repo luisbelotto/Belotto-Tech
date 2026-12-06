@@ -45,17 +45,72 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val notifications: StateFlow<List<AppNotification>> = repository.notifications
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val contracts: StateFlow<List<ClientContract>> = repository.contracts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val contractInvoices: StateFlow<List<ContractInvoice>> = repository.contractInvoices
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val sales: StateFlow<List<Sale>> = repository.sales
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val timerState: StateFlow<ActiveTimerState> = TimerService.timerState
     val timersMap: StateFlow<Map<Long, ActiveTimerState>> = TimerService.timersMap
 
     private val _pendingSharedTicketDraft = MutableStateFlow<SharedTicketDraft?>(null)
     val pendingSharedTicketDraft: StateFlow<SharedTicketDraft?> = _pendingSharedTicketDraft.asStateFlow()
 
+    private val _pendingAutoSendInvoiceId = MutableStateFlow<Long?>(null)
+    val pendingAutoSendInvoiceId: StateFlow<Long?> = _pendingAutoSendInvoiceId.asStateFlow()
+
+    private val _pendingOverdueAlertInvoiceId = MutableStateFlow<Long?>(null)
+    val pendingOverdueAlertInvoiceId: StateFlow<Long?> = _pendingOverdueAlertInvoiceId.asStateFlow()
+
+    private val _pendingSaleReminderId = MutableStateFlow<Long?>(null)
+    val pendingSaleReminderId: StateFlow<Long?> = _pendingSaleReminderId.asStateFlow()
+
     private val _driveBackupStatus = MutableStateFlow(GoogleDriveBackupHelper.getStatus(application))
     val driveBackupStatus: StateFlow<DriveBackupStatus> = _driveBackupStatus.asStateFlow()
 
     init {
         TimerService.restoreIfRunning(getApplication())
+        processDueContractInvoices()
+        processDueSaleReminders()
+    }
+
+    fun handleNotificationIntent(intent: Intent?) {
+        if (intent == null) return
+        val invoiceId = intent.getLongExtra(NotificationHelper.EXTRA_CONTRACT_INVOICE_ID, -1L)
+        if (invoiceId > 0L) {
+            intent.removeExtra(NotificationHelper.EXTRA_CONTRACT_INVOICE_ID)
+            _pendingAutoSendInvoiceId.value = invoiceId
+        }
+        val overdueId = intent.getLongExtra(NotificationHelper.EXTRA_OVERDUE_CONTRACT_INVOICE_ID, -1L)
+        if (overdueId > 0L) {
+            intent.removeExtra(NotificationHelper.EXTRA_OVERDUE_CONTRACT_INVOICE_ID)
+            _pendingOverdueAlertInvoiceId.value = overdueId
+        }
+        val saleId = intent.getLongExtra(NotificationHelper.EXTRA_SALE_ID, -1L)
+        if (saleId > 0L) {
+            intent.removeExtra(NotificationHelper.EXTRA_SALE_ID)
+            _pendingSaleReminderId.value = saleId
+        }
+    }
+
+    fun dismissAutoSendPrompt() {
+        _pendingAutoSendInvoiceId.value = null
+    }
+
+    fun dismissOverdueAlertPrompt() {
+        _pendingOverdueAlertInvoiceId.value = null
+    }
+
+    fun dismissSaleNotificationPrompt() {
+        _pendingSaleReminderId.value = null
+    }
+
+    fun openSaleInFinancial(saleId: Long) {
+        _pendingSaleReminderId.value = saleId
     }
 
     fun handleIncomingShareIntent(
@@ -366,9 +421,385 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun confirmQuoteAndCreateSale(
+        quote: Quote,
+        paymentType: SalePaymentType = SalePaymentType.A_VISTA,
+        paymentMethod: SalePaymentMethod = SalePaymentMethod.PIX,
+        isCashPaid: Boolean = false,
+        downPayment: Double = 0.0,
+        downPaymentPaid: Boolean = true,
+        installmentCount: Int = 2,
+        firstDueDate: Long = java.util.Calendar.getInstance().apply {
+            add(java.util.Calendar.DAY_OF_MONTH, 30)
+            set(java.util.Calendar.HOUR_OF_DAY, 9)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis,
+        remindersEnabled: Boolean = true,
+        reminderLeadDays: Int = SaleBillingHelper.DEFAULT_REMINDER_LEAD_DAYS,
+        onConverted: ((Quote, Sale) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val (approvedQuote, savedSale) = repository.convertQuoteToSale(
+                quote = quote,
+                paymentType = paymentType,
+                paymentMethod = paymentMethod,
+                isCashPaid = isCashPaid,
+                downPayment = downPayment,
+                downPaymentPaid = downPaymentPaid,
+                installmentCount = installmentCount,
+                firstDueDate = firstDueDate,
+                remindersEnabled = remindersEnabled,
+                reminderLeadDays = reminderLeadDays
+            )
+
+            val currencyFmt = java.text.NumberFormat.getCurrencyInstance(java.util.Locale("pt", "BR"))
+            repository.addNotification(
+                title = "Orçamento Aprovado • ${savedSale.saleNumber}",
+                message = "Orçamento ${approvedQuote.quoteNumber} convertido na venda ${savedSale.saleNumber} (${savedSale.clientName} • ${currencyFmt.format(savedSale.totalAmount)})."
+            )
+            NotificationHelper.sendNotification(
+                context = getApplication(),
+                title = "Venda Gerada via Orçamento: ${savedSale.saleNumber}",
+                message = "${savedSale.clientName} • ${currencyFmt.format(savedSale.totalAmount)} (${savedSale.paymentSummaryLabel})",
+                saleId = savedSale.id
+            )
+
+            if (savedSale.paymentType == SalePaymentType.PARCELADO && savedSale.remindersEnabled) {
+                processDueSaleReminders()
+            }
+
+            onConverted?.invoke(approvedQuote, savedSale)
+        }
+    }
+
     fun updateCompanyProfile(profile: CompanyProfile) {
         viewModelScope.launch {
             repository.updateCompanyProfile(profile)
+        }
+    }
+
+    fun getNextContractNumber(): String = repository.getNextContractNumber()
+
+    fun processDueContractInvoices() {
+        viewModelScope.launch {
+            val generated = repository.processDueContractInvoices()
+            val dateFmt = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale("pt", "BR"))
+            generated.forEach { invoice ->
+                val dueFmt = dateFmt.format(java.util.Date(invoice.dueDate))
+                repository.addNotification(
+                    title = "Fatura Criada (5d antes) • ${invoice.invoiceNumber}",
+                    message = "${invoice.clientName} (${invoice.referenceLabel}) • Venc. $dueFmt"
+                )
+                NotificationHelper.sendNotification(
+                    context = getApplication(),
+                    title = "Enviar Fatura ${invoice.invoiceNumber} • ${invoice.clientName}",
+                    message = "Criada 5 dias antes do vencimento ($dueFmt). Toque para enviar.",
+                    contractInvoiceId = invoice.id
+                )
+            }
+            if (generated.isNotEmpty() && _pendingAutoSendInvoiceId.value == null) {
+                _pendingAutoSendInvoiceId.value = generated.first().id
+            }
+
+            val newlyOverdue = repository.processOverdueContractInvoices()
+            newlyOverdue.forEach { inv ->
+                val dueFmt = dateFmt.format(java.util.Date(inv.dueDate))
+                val daysLate = ContractBillingHelper.daysOverdue(inv.dueDate)
+                repository.addNotification(
+                    title = "Fatura Vencida (+${daysLate}d) • ${inv.invoiceNumber}",
+                    message = "${inv.clientName} • Venc. $dueFmt em aberto. Toque para confirmar se deseja enviar aviso."
+                )
+                NotificationHelper.sendNotification(
+                    context = getApplication(),
+                    title = "Aviso de Vencido: ${inv.invoiceNumber} • ${inv.clientName}",
+                    message = "Em aberto há $daysLate dia(s) (venc. $dueFmt). Nada foi enviado ao cliente — toque para confirmar.",
+                    overdueContractInvoiceId = inv.id
+                )
+            }
+            if (newlyOverdue.isNotEmpty() && _pendingOverdueAlertInvoiceId.value == null) {
+                _pendingOverdueAlertInvoiceId.value = newlyOverdue.first().id
+            }
+        }
+    }
+
+    fun saveContract(contract: ClientContract, onSaved: ((ClientContract) -> Unit)? = null) {
+        viewModelScope.launch {
+            val isNew = contract.id == 0L
+            val saved = repository.saveContract(contract)
+            if (isNew) {
+                repository.addNotification(
+                    title = "Novo Contrato Fixo • ${saved.contractNumber}",
+                    message = "${saved.clientName}: ${saved.title} (${saved.recurrenceSummary})"
+                )
+            }
+            if (saved.status == ContractStatus.ATIVO && saved.autoGenerateInvoices) {
+                val generated = repository.processDueContractInvoices()
+                val dateFmt = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale("pt", "BR"))
+                generated.forEach { inv ->
+                    val dueFmt = dateFmt.format(java.util.Date(inv.dueDate))
+                    repository.addNotification(
+                        title = "Fatura Criada (5d antes) • ${inv.invoiceNumber}",
+                        message = "${inv.clientName} (${inv.referenceLabel}) • Venc. $dueFmt"
+                    )
+                    NotificationHelper.sendNotification(
+                        context = getApplication(),
+                        title = "Enviar Fatura ${inv.invoiceNumber} • ${inv.clientName}",
+                        message = "Criada 5 dias antes do vencimento ($dueFmt). Toque para enviar.",
+                        contractInvoiceId = inv.id
+                    )
+                }
+                if (generated.isNotEmpty() && _pendingAutoSendInvoiceId.value == null) {
+                    _pendingAutoSendInvoiceId.value = generated.first().id
+                }
+            }
+            onSaved?.invoke(saved)
+        }
+    }
+
+    fun deleteContract(contractId: Long) {
+        viewModelScope.launch {
+            val target = contracts.value.firstOrNull { it.id == contractId }
+            repository.deleteContract(contractId)
+            if (target != null) {
+                repository.addNotification(
+                    title = "Contrato Removido",
+                    message = "O contrato ${target.contractNumber} (${target.clientName}) foi excluído."
+                )
+            }
+        }
+    }
+
+    fun generateInvoiceForContract(
+        contract: ClientContract,
+        advanceCycle: Boolean = true,
+        customAmount: Double? = null,
+        customReferenceLabel: String? = null,
+        customDueDate: Long? = null,
+        includedSales: List<com.example.data.model.ContractInvoiceIncludedSale> = emptyList(),
+        onGenerated: ((ContractInvoice) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val (_, invoice) = repository.generateInvoiceForContract(
+                contract = contract,
+                advanceCycle = advanceCycle,
+                customAmount = customAmount,
+                customReferenceLabel = customReferenceLabel,
+                customDueDate = customDueDate,
+                autoGenerated = false,
+                includedSales = includedSales
+            )
+            repository.addNotification(
+                title = "Fatura de Contrato Gerada • ${invoice.invoiceNumber}",
+                message = "${invoice.clientName} • Ref. ${invoice.referenceLabel}"
+            )
+            onGenerated?.invoke(invoice)
+        }
+    }
+
+    fun markContractInvoiceSent(invoice: ContractInvoice) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val updated = invoice.copy(sentToClientAt = now)
+            repository.saveContractInvoice(updated)
+            if (_pendingAutoSendInvoiceId.value == invoice.id) {
+                val nextUnsent = repository.contractInvoices.value.firstOrNull {
+                    it.id != invoice.id && it.autoGenerated && !it.isPaid && it.sentToClientAt == null
+                }
+                _pendingAutoSendInvoiceId.value = nextUnsent?.id
+            }
+        }
+    }
+
+    fun markContractInvoicePaid(
+        invoice: ContractInvoice,
+        paid: Boolean = true,
+        onUpdated: ((ContractInvoice) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val updated = invoice.copy(
+                isPaid = paid,
+                paidAt = if (paid) System.currentTimeMillis() else null
+            )
+            repository.saveContractInvoice(updated)
+            if (paid) {
+                if (_pendingAutoSendInvoiceId.value == invoice.id) {
+                    _pendingAutoSendInvoiceId.value = null
+                }
+                if (_pendingOverdueAlertInvoiceId.value == invoice.id) {
+                    _pendingOverdueAlertInvoiceId.value = null
+                }
+                repository.addNotification(
+                    title = "Fatura de Contrato Paga",
+                    message = "${updated.invoiceNumber} (${updated.clientName}) marcada como paga."
+                )
+            }
+            onUpdated?.invoke(updated)
+        }
+    }
+
+    fun updateContractInvoiceEmails(invoice: ContractInvoice, emails: List<String>) {
+        viewModelScope.launch {
+            val joined = com.example.data.model.ContractBillingHelper.joinEmailList(emails)
+            repository.saveContractInvoice(invoice.copy(clientEmail = joined))
+            val linkedContract = repository.contracts.value.firstOrNull { it.id == invoice.contractId }
+            if (linkedContract != null && linkedContract.clientEmail != joined) {
+                repository.saveContract(linkedContract.copy(clientEmail = joined))
+            }
+        }
+    }
+
+    fun updateContractInvoiceAttachments(
+        invoice: ContractInvoice,
+        attachments: List<InvoiceAttachment>
+    ) {
+        viewModelScope.launch {
+            repository.saveContractInvoice(invoice.copy(fiscalNoteAttachments = attachments))
+        }
+    }
+
+    fun updateContractInvoiceIncludedSales(
+        invoice: ContractInvoice,
+        includedSales: List<com.example.data.model.ContractInvoiceIncludedSale>,
+        onUpdated: ((ContractInvoice) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val updated = repository.updateContractInvoiceIncludedSales(
+                invoiceId = invoice.id,
+                includedSales = includedSales,
+                contractBaseAmountOverride = invoice.contractBaseAmount
+            )
+            if (updated != null) {
+                onUpdated?.invoke(updated)
+            }
+        }
+    }
+
+    fun saveContractInvoice(invoice: ContractInvoice) {
+        viewModelScope.launch {
+            repository.saveContractInvoice(invoice)
+        }
+    }
+
+    fun deleteContractInvoice(invoiceId: Long) {
+        viewModelScope.launch {
+            if (_pendingAutoSendInvoiceId.value == invoiceId) {
+                _pendingAutoSendInvoiceId.value = null
+            }
+            repository.deleteContractInvoice(invoiceId)
+        }
+    }
+
+    fun getNextSaleNumber(): String = repository.getNextSaleNumber()
+
+    fun saveSale(sale: Sale, onSaved: ((Sale) -> Unit)? = null) {
+        viewModelScope.launch {
+            val isNew = sale.id == 0L
+            val saved = repository.saveSale(sale)
+            if (isNew) {
+                val currencyFmt = java.text.NumberFormat.getCurrencyInstance(java.util.Locale("pt", "BR"))
+                val summary = if (saved.paymentType == SalePaymentType.PARCELADO && saved.remindersEnabled) {
+                    "${saved.clientName} • ${saved.installments.size}x (${currencyFmt.format(saved.totalAmount)}). Lembretes de cobrança ativados."
+                } else {
+                    "${saved.clientName} • ${currencyFmt.format(saved.totalAmount)} (${saved.paymentSummaryLabel})."
+                }
+                repository.addNotification(
+                    title = "Nova Venda Registrada • ${saved.saleNumber}",
+                    message = summary
+                )
+            }
+            if (saved.paymentType == SalePaymentType.PARCELADO && saved.remindersEnabled) {
+                processDueSaleReminders()
+            }
+            onSaved?.invoke(saved)
+        }
+    }
+
+    fun deleteSale(saleId: Long) {
+        viewModelScope.launch {
+            val target = sales.value.firstOrNull { it.id == saleId }
+            if (_pendingSaleReminderId.value == saleId) {
+                _pendingSaleReminderId.value = null
+            }
+            repository.deleteSale(saleId)
+            if (target != null) {
+                repository.addNotification(
+                    title = "Venda Removida",
+                    message = "A venda ${target.saleNumber} (${target.clientName}) foi excluída."
+                )
+            }
+        }
+    }
+
+    fun toggleSaleCashPaid(sale: Sale, paid: Boolean, onUpdated: ((Sale) -> Unit)? = null) {
+        viewModelScope.launch {
+            val updated = repository.toggleSaleCashPaid(sale, paid)
+            if (paid) {
+                repository.addNotification(
+                    title = "Venda Recebida • ${updated.saleNumber}",
+                    message = "${updated.clientName} quitou a venda à vista."
+                )
+            }
+            onUpdated?.invoke(updated)
+        }
+    }
+
+    fun toggleSaleDownPaymentPaid(sale: Sale, paid: Boolean, onUpdated: ((Sale) -> Unit)? = null) {
+        viewModelScope.launch {
+            val updated = repository.toggleSaleDownPaymentPaid(sale, paid)
+            onUpdated?.invoke(updated)
+        }
+    }
+
+    fun toggleSaleInstallmentPaid(
+        sale: Sale,
+        installmentId: Long,
+        paid: Boolean,
+        paymentMethodLabel: String = sale.paymentMethod.label,
+        onUpdated: ((Sale) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val updated = repository.toggleSaleInstallmentPaid(sale, installmentId, paid, paymentMethodLabel)
+            if (paid) {
+                val paidInst = updated.installments.firstOrNull { it.id == installmentId }
+                val currencyFmt = java.text.NumberFormat.getCurrencyInstance(java.util.Locale("pt", "BR"))
+                repository.addNotification(
+                    title = "Parcela Recebida • ${updated.saleNumber}",
+                    message = "${updated.clientName} • Parcela ${paidInst?.number ?: ""}/${paidInst?.totalInstallments ?: ""} (${currencyFmt.format(paidInst?.amount ?: 0.0)}) paga."
+                )
+            }
+            onUpdated?.invoke(updated)
+        }
+    }
+
+    fun processDueSaleReminders() {
+        viewModelScope.launch {
+            val reminders = repository.processDueSaleReminders()
+            val dateFmt = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale("pt", "BR"))
+            val currencyFmt = java.text.NumberFormat.getCurrencyInstance(java.util.Locale("pt", "BR"))
+            reminders.forEach { reminder ->
+                val dueFmt = dateFmt.format(java.util.Date(reminder.installment.dueDate))
+                val amountFmt = currencyFmt.format(reminder.installment.amount)
+                val prefix = when (reminder.kind) {
+                    InstallmentReminderKind.OVERDUE ->
+                        "Parcela Vencida (${kotlin.math.abs(reminder.daysDelta)}d)"
+                    InstallmentReminderKind.DUE_TODAY ->
+                        "Parcela Vence Hoje"
+                    InstallmentReminderKind.DUE_SOON ->
+                        "Lembrete de Cobrança (${reminder.daysDelta}d)"
+                    else -> "Lembrete de Cobrança"
+                }
+                val title = "$prefix • ${reminder.sale.saleNumber} (${reminder.installment.number}/${reminder.installment.totalInstallments})"
+                val message = "${reminder.sale.clientName} • $amountFmt • Venc. $dueFmt"
+                repository.addNotification(title = title, message = message)
+                NotificationHelper.sendNotification(
+                    context = getApplication(),
+                    title = title,
+                    message = message,
+                    saleId = reminder.sale.id
+                )
+            }
         }
     }
 

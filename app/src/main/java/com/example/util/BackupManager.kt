@@ -2,8 +2,11 @@ package com.example.util
 
 import android.content.Context
 import com.example.data.model.Client
+import com.example.data.model.ClientContract
 import com.example.data.model.CompanyProfile
+import com.example.data.model.ContractInvoice
 import com.example.data.model.Quote
+import com.example.data.model.Sale
 import com.example.data.model.Ticket
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -21,7 +24,10 @@ object BackupManager {
         clients: List<Client>,
         tickets: List<Ticket>,
         companyProfile: CompanyProfile,
-        quotes: List<Quote> = emptyList()
+        quotes: List<Quote> = emptyList(),
+        contracts: List<ClientContract> = emptyList(),
+        contractInvoices: List<ContractInvoice> = emptyList(),
+        sales: List<Sale> = emptyList()
     ): String {
         val root = JSONObject()
         root.put("version", 1)
@@ -44,6 +50,7 @@ object BackupManager {
             if (c.customHourlyRate != null) o.put("customHourlyRate", c.customHourlyRate)
             o.put("notes", c.notes)
             o.put("createdAt", c.createdAt)
+            if (!c.logoFilePath.isNullOrBlank()) o.put("logoFilePath", c.logoFilePath)
             clientsArr.put(o)
         }
         root.put("clients", clientsArr)
@@ -76,6 +83,7 @@ object BackupManager {
             if (t.startedAt != null) o.put("startedAt", t.startedAt)
             if (t.completedAt != null) o.put("completedAt", t.completedAt)
             o.put("isPaid", t.isPaid)
+            if (t.paidAt != null) o.put("paidAt", t.paidAt)
             if (!t.sourceQuoteNumber.isNullOrBlank()) o.put("sourceQuoteNumber", t.sourceQuoteNumber)
             if (t.quoteItems.isNotEmpty()) {
                 val qItemsArr = JSONArray()
@@ -126,6 +134,8 @@ object BackupManager {
             if (q.approvedAt != null) o.put("approvedAt", q.approvedAt)
             if (q.convertedTicketId != null) o.put("convertedTicketId", q.convertedTicketId)
             if (!q.convertedTicketNumber.isNullOrBlank()) o.put("convertedTicketNumber", q.convertedTicketNumber)
+            if (q.convertedSaleId != null) o.put("convertedSaleId", q.convertedSaleId)
+            if (!q.convertedSaleNumber.isNullOrBlank()) o.put("convertedSaleNumber", q.convertedSaleNumber)
             quotesArr.put(o)
         }
         root.put("quotes", quotesArr)
@@ -145,6 +155,134 @@ object BackupManager {
         comp.put("invoiceNotes", companyProfile.invoiceNotes)
         comp.put("logoFilePath", companyProfile.logoFilePath ?: "")
         root.put("companyProfile", comp)
+
+        // Contracts
+        val contractsArr = JSONArray()
+        contracts.forEach { ctr ->
+            val o = JSONObject()
+            o.put("id", ctr.id)
+            o.put("contractNumber", ctr.contractNumber)
+            o.put("clientId", ctr.clientId)
+            o.put("clientName", ctr.clientName)
+            o.put("clientBranch", ctr.clientBranch)
+            o.put("clientPhone", ctr.clientPhone)
+            o.put("clientEmail", ctr.clientEmail)
+            o.put("title", ctr.title)
+            o.put("description", ctr.description)
+            o.put("amount", ctr.amount)
+            o.put("recurrence", ctr.recurrence.name)
+            o.put("customIntervalValue", ctr.customIntervalValue)
+            o.put("customIntervalUnit", ctr.customIntervalUnit.name)
+            o.put("dueDay", ctr.dueDay)
+            o.put("startDate", ctr.startDate)
+            o.put("nextBillingDate", ctr.nextBillingDate)
+            o.put("status", ctr.status.name)
+            o.put("autoGenerateInvoices", ctr.autoGenerateInvoices)
+            o.put("notes", ctr.notes)
+            o.put("createdAt", ctr.createdAt)
+            if (ctr.lastBilledAt != null) o.put("lastBilledAt", ctr.lastBilledAt)
+            contractsArr.put(o)
+        }
+        root.put("contracts", contractsArr)
+
+        // Contract Invoices
+        val contractInvoicesArr = JSONArray()
+        contractInvoices.forEach { inv ->
+            val o = JSONObject()
+            o.put("id", inv.id)
+            o.put("invoiceNumber", inv.invoiceNumber)
+            o.put("contractId", inv.contractId)
+            o.put("contractNumber", inv.contractNumber)
+            o.put("clientId", inv.clientId)
+            o.put("clientName", inv.clientName)
+            o.put("clientBranch", inv.clientBranch)
+            o.put("clientPhone", inv.clientPhone)
+            o.put("clientEmail", inv.clientEmail)
+            o.put("title", inv.title)
+            o.put("description", inv.description)
+            o.put("referenceLabel", inv.referenceLabel)
+            o.put("periodStartAt", inv.periodStartAt)
+            o.put("periodEndAt", inv.periodEndAt)
+            o.put("dueDate", inv.dueDate)
+            o.put("amount", inv.amount)
+            o.put("contractBaseAmount", inv.contractBaseAmount)
+            o.put("isPaid", inv.isPaid)
+            if (inv.paidAt != null) o.put("paidAt", inv.paidAt)
+            o.put("autoGenerated", inv.autoGenerated)
+            if (inv.sentToClientAt != null) o.put("sentToClientAt", inv.sentToClientAt)
+            o.put("createdAt", inv.createdAt)
+            if (inv.includedSales.isNotEmpty()) {
+                val includedArr = JSONArray()
+                inv.includedSales.forEach { s ->
+                    val sObj = JSONObject()
+                    sObj.put("saleId", s.saleId)
+                    sObj.put("saleNumber", s.saleNumber)
+                    sObj.put("title", s.title)
+                    sObj.put("amount", s.amount)
+                    sObj.put("summary", s.summary)
+                    includedArr.put(sObj)
+                }
+                o.put("includedSales", includedArr)
+            }
+            contractInvoicesArr.put(o)
+        }
+        root.put("contractInvoices", contractInvoicesArr)
+
+        // Sales
+        val salesArr = JSONArray()
+        sales.forEach { sale ->
+            val o = JSONObject()
+            o.put("id", sale.id)
+            o.put("saleNumber", sale.saleNumber)
+            o.put("clientId", sale.clientId)
+            o.put("clientName", sale.clientName)
+            o.put("clientBranch", sale.clientBranch)
+            o.put("clientPhone", sale.clientPhone)
+            o.put("clientEmail", sale.clientEmail)
+            o.put("title", sale.title)
+            val itemsArr = JSONArray()
+            sale.items.forEach { item ->
+                val iObj = JSONObject()
+                iObj.put("id", item.id)
+                iObj.put("description", item.description)
+                iObj.put("quantity", item.quantity)
+                iObj.put("unitPrice", item.unitPrice)
+                itemsArr.put(iObj)
+            }
+            o.put("items", itemsArr)
+            o.put("discount", sale.discount)
+            o.put("paymentType", sale.paymentType.name)
+            o.put("paymentMethod", sale.paymentMethod.name)
+            o.put("downPayment", sale.downPayment)
+            o.put("downPaymentPaid", sale.downPaymentPaid)
+            if (sale.downPaymentPaidAt != null) o.put("downPaymentPaidAt", sale.downPaymentPaidAt)
+            o.put("installmentCount", sale.installmentCount)
+            o.put("firstDueDate", sale.firstDueDate)
+            o.put("remindersEnabled", sale.remindersEnabled)
+            o.put("reminderLeadDays", sale.reminderLeadDays)
+            val instArr = JSONArray()
+            sale.installments.forEach { inst ->
+                val instObj = JSONObject()
+                instObj.put("id", inst.id)
+                instObj.put("number", inst.number)
+                instObj.put("totalInstallments", inst.totalInstallments)
+                instObj.put("amount", inst.amount)
+                instObj.put("dueDate", inst.dueDate)
+                instObj.put("isPaid", inst.isPaid)
+                if (inst.paidAt != null) instObj.put("paidAt", inst.paidAt)
+                instObj.put("paymentMethod", inst.paymentMethod)
+                if (inst.dueReminderSentAt != null) instObj.put("dueReminderSentAt", inst.dueReminderSentAt)
+                if (inst.overdueReminderSentAt != null) instObj.put("overdueReminderSentAt", inst.overdueReminderSentAt)
+                instArr.put(instObj)
+            }
+            o.put("installments", instArr)
+            o.put("notes", sale.notes)
+            o.put("saleDate", sale.saleDate)
+            o.put("isCashPaid", sale.isCashPaid)
+            if (sale.cashPaidAt != null) o.put("cashPaidAt", sale.cashPaidAt)
+            salesArr.put(o)
+        }
+        root.put("sales", salesArr)
 
         return root.toString(2)
     }

@@ -21,6 +21,69 @@ class DailyBackupReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                // Check and generate automatic contract invoices 5 days before due date
+                try {
+                    val repo = com.example.data.repository.TechDeskRepository(context)
+                    val generatedInvoices = repo.processDueContractInvoices()
+                    val dateFmt = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale("pt", "BR"))
+                    generatedInvoices.forEach { inv ->
+                        val dueFmt = dateFmt.format(java.util.Date(inv.dueDate))
+                        repo.addNotification(
+                            title = "Fatura Criada (5d antes) • ${inv.invoiceNumber}",
+                            message = "${inv.clientName} • Venc. $dueFmt. Pronta para enviar ao cliente."
+                        )
+                        NotificationHelper.sendNotification(
+                            context = context,
+                            title = "Enviar Fatura ${inv.invoiceNumber} • ${inv.clientName}",
+                            message = "Gerada 5 dias antes do vencimento ($dueFmt). Toque para enviar.",
+                            contractInvoiceId = inv.id
+                        )
+                    }
+
+                    val overdueInvoices = repo.processOverdueContractInvoices()
+                    overdueInvoices.forEach { inv ->
+                        val dueFmt = dateFmt.format(java.util.Date(inv.dueDate))
+                        val daysLate = com.example.data.model.ContractBillingHelper.daysOverdue(inv.dueDate)
+                        repo.addNotification(
+                            title = "Fatura Vencida (+${daysLate}d) • ${inv.invoiceNumber}",
+                            message = "${inv.clientName} • Venc. $dueFmt em aberto. Toque para confirmar se deseja enviar aviso."
+                        )
+                        NotificationHelper.sendNotification(
+                            context = context,
+                            title = "Aviso de Vencido: ${inv.invoiceNumber} • ${inv.clientName}",
+                            message = "Em aberto há $daysLate dia(s) (venc. $dueFmt). Nada foi enviado ao cliente — toque para confirmar.",
+                            overdueContractInvoiceId = inv.id
+                        )
+                    }
+
+                    val saleReminders = repo.processDueSaleReminders()
+                    val currencyFmt = java.text.NumberFormat.getCurrencyInstance(java.util.Locale("pt", "BR"))
+                    saleReminders.forEach { reminder ->
+                        val dueFmt = dateFmt.format(java.util.Date(reminder.installment.dueDate))
+                        val amountFmt = currencyFmt.format(reminder.installment.amount)
+                        val titlePrefix = when (reminder.kind) {
+                            com.example.data.model.InstallmentReminderKind.OVERDUE ->
+                                "Parcela Vencida (${kotlin.math.abs(reminder.daysDelta)}d)"
+                            com.example.data.model.InstallmentReminderKind.DUE_TODAY ->
+                                "Parcela Vence Hoje"
+                            com.example.data.model.InstallmentReminderKind.DUE_SOON ->
+                                "Lembrete de Parcela (${reminder.daysDelta}d)"
+                            else -> "Lembrete de Cobrança"
+                        }
+                        val notifTitle = "$titlePrefix • ${reminder.sale.saleNumber} (${reminder.installment.number}/${reminder.installment.totalInstallments})"
+                        val notifMsg = "${reminder.sale.clientName} • $amountFmt • Venc. $dueFmt"
+                        repo.addNotification(title = notifTitle, message = notifMsg)
+                        NotificationHelper.sendNotification(
+                            context = context,
+                            title = notifTitle,
+                            message = notifMsg,
+                            saleId = reminder.sale.id
+                        )
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+
                 val result = BackupManager.executeBackupWithDriveSync(context, isBackground = true)
                 if (result.localSuccess) {
                     val driveSuffix = when {
