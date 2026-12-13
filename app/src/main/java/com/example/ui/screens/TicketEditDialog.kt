@@ -36,6 +36,8 @@ import com.example.data.model.Quote
 import com.example.data.model.Ticket
 import com.example.data.model.TicketPriority
 import com.example.data.model.TicketStatus
+import com.example.ui.components.PaymentDateEditCard
+import com.example.ui.components.openPaymentDatePicker
 import com.example.ui.theme.BelottoBluePrimary
 import com.example.ui.theme.BelottoCyanAccent
 import com.example.ui.theme.BelottoCyanLight
@@ -166,6 +168,9 @@ fun TicketEditDialog(
 
     // Date and Time of Opening adjustment (User request: "deixar ajustar a data e hora de abertura dos chamados")
     var createdAtMillis by remember(ticket?.id, initialDraft) { mutableStateOf(ticket?.createdAt ?: System.currentTimeMillis()) }
+    var paidAtMillis by remember(ticket?.id, initialDraft) {
+        mutableLongStateOf(ticket?.paidAt ?: System.currentTimeMillis())
+    }
 
     // Option to start stopwatch immediately (User request: "ao abrir um chamado já liberar a opção de iniciar o cronômetro")
     var startTimerImmediately by remember(ticket?.id, initialDraft) { mutableStateOf(isNew) }
@@ -1045,6 +1050,19 @@ fun TicketEditDialog(
                         minLines = 2
                     )
 
+                    if (ticket?.isPaid == true) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        PaymentDateEditCard(
+                            paidAtMillis = paidAtMillis,
+                            onClick = {
+                                openPaymentDatePicker(context, paidAtMillis) { picked ->
+                                    paidAtMillis = picked
+                                }
+                            },
+                            testTag = "button_edit_ticket_dialog_paid_date"
+                        )
+                    }
+
                     Spacer(modifier = Modifier.height(14.dp))
 
                     // Photos / Attachments Section (Camera and Gallery/Files upload)
@@ -1220,7 +1238,9 @@ fun TicketEditDialog(
                                 startedAt = if (startTimerImmediately) (ticket?.startedAt ?: System.currentTimeMillis()) else ticket?.startedAt,
                                 completedAt = ticket?.completedAt,
                                 isPaid = ticket?.isPaid ?: false,
+                                paidAt = if (ticket?.isPaid == true) paidAtMillis else null,
                                 photos = photosList,
+                                fiscalNoteAttachments = ticket?.fiscalNoteAttachments ?: emptyList(),
                                 sourceQuoteNumber = effectiveQuoteNumber,
                                 quoteItems = effectiveQuoteItems,
                                 quoteDiscount = effectiveQuoteDiscount

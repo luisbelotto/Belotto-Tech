@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.model.*
+import com.example.ui.components.AttachSalePdfsCard
 import com.example.ui.components.FiscalNoteAttachmentsCard
 import com.example.ui.components.MonthYearPickerDialog
 import com.example.ui.theme.BelottoBluePrimary
@@ -1021,6 +1022,20 @@ fun ContractInvoiceSendDialog(
     var localIncludedSales by remember(invoice.id, invoice.includedSales) {
         mutableStateOf(invoice.includedSales)
     }
+    var selectedPdfSaleIds by remember(invoice.id) {
+        mutableStateOf<Set<Long>>(emptySet())
+    }
+    val selectedPdfSales = remember(candidateSales, selectedPdfSaleIds) {
+        candidateSales.filter { it.id in selectedPdfSaleIds }
+    }
+    val attachmentBadge = remember(localAttachments.size, selectedPdfSales.size) {
+        when {
+            localAttachments.isNotEmpty() && selectedPdfSales.isNotEmpty() -> " (+NF +Venda)"
+            localAttachments.isNotEmpty() -> " (+NF)"
+            selectedPdfSales.isNotEmpty() -> " (+Venda)"
+            else -> ""
+        }
+    }
     var showSalesEditor by remember(invoice.id) { mutableStateOf(false) }
 
     val localTotalAmount = remember(invoice.contractBaseAmount, localIncludedSales) {
@@ -1336,6 +1351,15 @@ fun ContractInvoiceSendDialog(
                     testTagPrefix = "contract_invoice_nf"
                 )
 
+                AttachSalePdfsCard(
+                    clientName = invoice.clientName,
+                    candidateSales = candidateSales,
+                    selectedSaleIds = selectedPdfSaleIds,
+                    onSelectionChanged = { selectedPdfSaleIds = it },
+                    includedSaleIdsHint = localIncludedSales.map { it.saleId }.toSet(),
+                    testTagPrefix = "contract_invoice_sale_pdf"
+                )
+
                 // SECTION 1: Send as Text
                 Text(
                     text = "1. Enviar em Texto",
@@ -1351,7 +1375,14 @@ fun ContractInvoiceSendDialog(
                     Button(
                         onClick = {
                             onInvoiceSent(effectiveInvoice)
-                            ExportHelper.shareContractInvoiceWhatsAppText(context, effectiveInvoice, companyProfile)
+                            ExportHelper.shareContractInvoiceWhatsAppText(
+                                context = context,
+                                invoice = effectiveInvoice,
+                                company = companyProfile,
+                                attachedSales = selectedPdfSales,
+                                clients = clients,
+                                client = matchedClient
+                            )
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -1362,7 +1393,7 @@ fun ContractInvoiceSendDialog(
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (localAttachments.isNotEmpty()) "WhatsApp (+NF)" else "WhatsApp",
+                            text = "WhatsApp$attachmentBadge",
                             fontSize = 12.sp
                         )
                     }
@@ -1380,7 +1411,7 @@ fun ContractInvoiceSendDialog(
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (localAttachments.isNotEmpty()) "E-mail (+NF)" else "E-mail",
+                            text = "E-mail$attachmentBadge",
                             fontSize = 12.sp
                         )
                     }
@@ -1633,7 +1664,9 @@ fun ContractInvoiceSendDialog(
                                 pdfMode = pdfMode,
                                 attendanceTickets = chosenAttendanceTickets,
                                 attendancePeriodLabel = attendancePeriodLabel,
-                                includeAttendanceValues = !hideAttendanceValues
+                                includeAttendanceValues = !hideAttendanceValues,
+                                attachedSales = selectedPdfSales,
+                                clients = clients
                             )
                             if (ok) {
                                 onInvoiceSent(effectiveInvoice)
@@ -1650,7 +1683,7 @@ fun ContractInvoiceSendDialog(
                         Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (localAttachments.isNotEmpty()) "WhatsApp PDF (+NF)" else "WhatsApp PDF",
+                            text = "WhatsApp PDF$attachmentBadge",
                             fontSize = 12.sp
                         )
                     }
@@ -1668,7 +1701,7 @@ fun ContractInvoiceSendDialog(
                         Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (localAttachments.isNotEmpty()) "E-mail PDF (+NF)" else "E-mail PDF",
+                            text = "E-mail PDF$attachmentBadge",
                             fontSize = 12.sp
                         )
                     }
@@ -1705,7 +1738,10 @@ fun ContractInvoiceSendDialog(
                         context = context,
                         invoice = updatedInvoice,
                         company = companyProfile,
-                        recipientEmailsOverride = emails
+                        recipientEmailsOverride = emails,
+                        attachedSales = selectedPdfSales,
+                        clients = clients,
+                        client = matchedClient
                     )
                 } else {
                     val ok = ExportHelper.shareContractInvoicePdf(
@@ -1718,7 +1754,9 @@ fun ContractInvoiceSendDialog(
                         attendanceTickets = chosenAttendanceTickets,
                         attendancePeriodLabel = attendancePeriodLabel,
                         includeAttendanceValues = !hideAttendanceValues,
-                        recipientEmailsOverride = emails
+                        recipientEmailsOverride = emails,
+                        attachedSales = selectedPdfSales,
+                        clients = clients
                     )
                     if (ok) {
                         onInvoiceSent(updatedInvoice)

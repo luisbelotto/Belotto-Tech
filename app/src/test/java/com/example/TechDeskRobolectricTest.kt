@@ -134,6 +134,8 @@ class TechDeskRobolectricTest {
         assertTrue(ratText.contains("Descrição e solução:"))
         assertTrue(ratText.contains("Roteador substituído e Wi-Fi reconfigurado."))
         assertTrue(ratText.endsWith("Agradecemos a confiança!"))
+        assertFalse(ratText.contains("www.belottoinfo.com.br"))
+        assertFalse(ratText.contains("*Site:*"))
     }
 
     @Test

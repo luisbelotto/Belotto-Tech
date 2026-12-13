@@ -239,6 +239,8 @@ class MainActivity : FragmentActivity() {
                                     ticket = enrichedInvoiceTicket,
                                     companyProfile = companyProfile,
                                     client = invoiceClient,
+                                    sales = sales,
+                                    clients = clients,
                                     onBack = { invoiceTicketId = null },
                                     onMarkPaid = {
                                         viewModel.updateTicket(
@@ -314,6 +316,9 @@ class MainActivity : FragmentActivity() {
                                         onToggleSaleDownPaymentPaid = { s, paid -> viewModel.toggleSaleDownPaymentPaid(s, paid) },
                                         onToggleSaleInstallmentPaid = { s, inst, paid ->
                                             viewModel.toggleSaleInstallmentPaid(s, inst.id, paid)
+                                        },
+                                        onUpdateReceivedPaymentDate = { entryId, newPaidAtMillis ->
+                                            viewModel.updateReceivedPaymentDate(entryId, newPaidAtMillis)
                                         }
                                     )
                                     AppTab.QUOTES -> QuotesScreen(
@@ -416,7 +421,7 @@ class MainActivity : FragmentActivity() {
                                             )
                                         },
                                         onToggleContractInvoicePaid = { inv, paid, onUpdated ->
-                                            viewModel.markContractInvoicePaid(inv, paid, onUpdated)
+                                            viewModel.markContractInvoicePaid(inv, paid, onUpdated = onUpdated)
                                         },
                                         onContractInvoiceSent = { inv ->
                                             viewModel.markContractInvoiceSent(inv)
@@ -429,6 +434,9 @@ class MainActivity : FragmentActivity() {
                                         },
                                         onUpdateContractInvoiceIncludedSales = { inv, includedSales ->
                                             viewModel.updateContractInvoiceIncludedSales(inv, includedSales)
+                                        },
+                                        onSaveContractInvoice = { inv, onSaved ->
+                                            viewModel.saveContractInvoice(inv, onSaved)
                                         },
                                         onDeleteContractInvoice = { viewModel.deleteContractInvoice(it) },
                                         onProcessDueContractInvoices = { viewModel.processDueContractInvoices() }
@@ -547,6 +555,11 @@ class MainActivity : FragmentActivity() {
                         companyProfile = companyProfile,
                         onUpdateInvoiceEmails = { inv, emails ->
                             viewModel.updateContractInvoiceEmails(inv, emails)
+                        },
+                        onUpdateInvoicePaidDate = { inv, pickedMillis ->
+                            viewModel.saveContractInvoice(inv.copy(isPaid = true, paidAt = pickedMillis)) { updatedInv ->
+                                mainReceiptDialogInvoice = updatedInv
+                            }
                         },
                         onDismiss = { mainReceiptDialogInvoice = null }
                     )

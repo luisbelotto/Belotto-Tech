@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,6 +31,7 @@ import com.example.ui.components.FinancialClientsBarCard
 import com.example.ui.components.FinancialMonthlyReceivedBarChart
 import com.example.ui.components.FinancialOriginDonutCard
 import com.example.ui.components.FinancialReceivedVsPendingCard
+import com.example.ui.components.openPaymentDatePicker
 import com.example.ui.theme.BackgroundLight
 import com.example.ui.theme.BelottoBlueDark
 import com.example.ui.theme.BelottoBluePrimary
@@ -68,7 +70,8 @@ fun FinancialScreen(
     onDeleteSale: (Long) -> Unit,
     onToggleSaleCashPaid: (Sale, Boolean) -> Unit,
     onToggleSaleDownPaymentPaid: (Sale, Boolean) -> Unit,
-    onToggleSaleInstallmentPaid: (Sale, SaleInstallment, Boolean) -> Unit
+    onToggleSaleInstallmentPaid: (Sale, SaleInstallment, Boolean) -> Unit,
+    onUpdateReceivedPaymentDate: (String, Long) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("pt", "BR")) }
@@ -558,7 +561,17 @@ fun FinancialScreen(
                                 ReceivedPaymentRowCard(
                                     entry = entry,
                                     currencyFormat = currencyFormat,
-                                    dateFmt = dateFmt
+                                    dateFmt = dateFmt,
+                                    onEditPaymentDate = {
+                                        openPaymentDatePicker(context, entry.paymentDate) { picked ->
+                                            onUpdateReceivedPaymentDate(entry.id, picked)
+                                            Toast.makeText(
+                                                context,
+                                                "Data do pagamento atualizada!",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -656,11 +669,15 @@ private fun MiniOriginBox(
 private fun ReceivedPaymentRowCard(
     entry: ReceivedPaymentEntry,
     currencyFormat: NumberFormat,
-    dateFmt: SimpleDateFormat
+    dateFmt: SimpleDateFormat,
+    onEditPaymentDate: () -> Unit
 ) {
     val originColor = Color(entry.origin.colorHex)
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onEditPaymentDate)
+            .testTag("card_received_payment_${entry.id}"),
         colors = CardDefaults.cardColors(containerColor = Color.White),
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, Color(0xFFE2E8F0))
@@ -668,7 +685,7 @@ private fun ReceivedPaymentRowCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -713,7 +730,7 @@ private fun ReceivedPaymentRowCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${entry.description} • ${dateFmt.format(Date(entry.paymentDate))} • ${entry.paymentMethodLabel}",
+                        text = "${entry.description} • Pago em ${dateFmt.format(Date(entry.paymentDate))} • ${entry.paymentMethodLabel}",
                         fontSize = 11.sp,
                         color = Color(0xFF64748B),
                         maxLines = 1,
@@ -721,13 +738,28 @@ private fun ReceivedPaymentRowCard(
                     )
                 }
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = currencyFormat.format(entry.amount),
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
-                color = Color(0xFF059669)
-            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = currencyFormat.format(entry.amount),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    color = Color(0xFF059669)
+                )
+                IconButton(
+                    onClick = onEditPaymentDate,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("button_edit_payment_date_${entry.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DateRange,
+                        contentDescription = "Editar data do pagamento",
+                        tint = Color(0xFF059669),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
     }
 }

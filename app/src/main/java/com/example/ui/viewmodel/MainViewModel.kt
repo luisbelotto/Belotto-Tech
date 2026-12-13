@@ -615,12 +615,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun markContractInvoicePaid(
         invoice: ContractInvoice,
         paid: Boolean = true,
+        paidAtMillis: Long? = null,
         onUpdated: ((ContractInvoice) -> Unit)? = null
     ) {
         viewModelScope.launch {
             val updated = invoice.copy(
                 isPaid = paid,
-                paidAt = if (paid) System.currentTimeMillis() else null
+                paidAt = if (paid) (paidAtMillis ?: invoice.paidAt ?: System.currentTimeMillis()) else null
             )
             repository.saveContractInvoice(updated)
             if (paid) {
@@ -636,6 +637,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             onUpdated?.invoke(updated)
+        }
+    }
+
+    fun updateReceivedPaymentDate(entryId: String, newPaidAtMillis: Long) {
+        viewModelScope.launch {
+            repository.updateReceivedPaymentDate(entryId, newPaidAtMillis)
         }
     }
 
@@ -676,9 +683,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveContractInvoice(invoice: ContractInvoice) {
+    fun saveContractInvoice(
+        invoice: ContractInvoice,
+        onSaved: ((ContractInvoice) -> Unit)? = null
+    ) {
         viewModelScope.launch {
-            repository.saveContractInvoice(invoice)
+            val saved = repository.saveContractInvoice(invoice)
+            if (saved.isPaid) {
+                if (_pendingAutoSendInvoiceId.value == saved.id) {
+                    _pendingAutoSendInvoiceId.value = null
+                }
+                if (_pendingOverdueAlertInvoiceId.value == saved.id) {
+                    _pendingOverdueAlertInvoiceId.value = null
+                }
+            }
+            onSaved?.invoke(saved)
         }
     }
 

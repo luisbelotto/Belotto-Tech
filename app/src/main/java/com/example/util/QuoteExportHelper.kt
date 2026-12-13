@@ -153,6 +153,13 @@ object QuoteExportHelper {
             }
 
             fun startNextPage(): Float {
+                val siteStr = ExportHelper.resolveCompanyWebsite(company)
+                paint.color = Color.rgb(148, 163, 184)
+                paint.textSize = 8f
+                paint.typeface = Typeface.DEFAULT
+                canvas.drawText("Orçamento ${quote.quoteNumber} • Página $pageNumber", marginX, pageHeight - 24f, paint)
+                paint.color = Color.rgb(2, 132, 199)
+                canvas.drawText(siteStr, marginX + contentWidth - paint.measureText(siteStr), pageHeight - 24f, paint)
                 document.finishPage(page)
                 pageNumber++
                 page = document.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
@@ -401,16 +408,19 @@ object QuoteExportHelper {
             }
 
             // 7. Footer
+            val siteUrl = ExportHelper.resolveCompanyWebsite(company)
             paint.color = Color.rgb(148, 163, 184)
             paint.textSize = 8f
             paint.typeface = Typeface.DEFAULT
-            canvas.drawText(company.invoiceNotes, marginX, pageHeight - 40f, paint)
+            canvas.drawText(company.invoiceNotes, marginX, pageHeight - 42f, paint)
             canvas.drawText(
                 "Orçamento gerado por Belotto Tech em ${dateFormat.format(Date())}",
                 marginX,
-                pageHeight - 28f,
+                pageHeight - 30f,
                 paint
             )
+            paint.color = Color.rgb(2, 132, 199)
+            canvas.drawText(siteUrl, marginX, pageHeight - 17f, paint)
 
             document.finishPage(page)
 

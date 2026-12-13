@@ -63,6 +63,13 @@ fun SettingsScreen(
     var pixKeyType by remember(companyProfile) { mutableStateOf(companyProfile.pixKeyType) }
     var bankInfo by remember(companyProfile) { mutableStateOf(companyProfile.bankInfo) }
     var invoiceNotes by remember(companyProfile) { mutableStateOf(companyProfile.invoiceNotes) }
+    var website by remember(companyProfile) {
+        mutableStateOf(
+            companyProfile.website.trim()
+                .replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+                .ifBlank { "www.belottoinfo.com.br" }
+        )
+    }
 
     var isBackingUp by remember { mutableStateOf(false) }
     var isSyncingDrive by remember { mutableStateOf(false) }
@@ -1090,6 +1097,14 @@ fun SettingsScreen(
                         singleLine = true
                     )
 
+                    OutlinedTextField(
+                        value = website,
+                        onValueChange = { website = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Site Oficial (Rodapé dos PDFs e E-mails)") },
+                        singleLine = true
+                    )
+
                     Text("Dados de Pagamento (PIX)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = BelottoBlueDark)
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1140,7 +1155,10 @@ fun SettingsScreen(
                                 pixKey = pixKey.trim(),
                                 pixKeyType = pixKeyType.trim(),
                                 bankInfo = bankInfo.trim(),
-                                invoiceNotes = invoiceNotes.trim()
+                                invoiceNotes = invoiceNotes.trim(),
+                                website = website.trim()
+                                    .replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+                                    .ifBlank { "www.belottoinfo.com.br" }
                             )
                             onSaveProfile(updated)
                             Toast.makeText(context, "Configurações salvas!", Toast.LENGTH_SHORT).show()

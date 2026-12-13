@@ -270,7 +270,11 @@ class TechDeskRepository(private val context: Context) {
                     pixKeyType = compObj.optString("pixKeyType", "E-mail"),
                     bankInfo = bank,
                     invoiceNotes = compObj.optString("invoiceNotes", "Garantia legal de 90 dias sobre os serviços executados e peças instaladas."),
-                    logoFilePath = compObj.optString("logoFilePath", "").takeIf { it.isNotBlank() }
+                    logoFilePath = compObj.optString("logoFilePath", "").takeIf { it.isNotBlank() },
+                    website = compObj.optString("website", "www.belottoinfo.com.br")
+                        .trim()
+                        .replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+                        .ifBlank { "www.belottoinfo.com.br" }
                 )
             }
 
@@ -684,6 +688,12 @@ class TechDeskRepository(private val context: Context) {
             compObj.put("bankInfo", comp.bankInfo)
             compObj.put("invoiceNotes", comp.invoiceNotes)
             compObj.put("logoFilePath", comp.logoFilePath ?: "")
+            compObj.put(
+                "website",
+                comp.website.trim()
+                    .replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+                    .ifBlank { "www.belottoinfo.com.br" }
+            )
             root.put("companyProfile", compObj)
 
             // Notifications
@@ -1492,6 +1502,52 @@ class TechDeskRepository(private val context: Context) {
             }
         }
         saveSale(sale.copy(installments = updatedInstallments))
+    }
+
+    suspend fun updateReceivedPaymentDate(
+        entryId: String,
+        newPaidAtMillis: Long
+    ): Boolean = withContext(Dispatchers.IO) {
+        when {
+            entryId.startsWith("ticket_") -> {
+                val ticketId = entryId.removePrefix("ticket_").toLongOrNull() ?: return@withContext false
+                val target = _tickets.value.firstOrNull { it.id == ticketId } ?: return@withContext false
+                saveTicket(target.copy(isPaid = true, paidAt = newPaidAtMillis))
+                true
+            }
+            entryId.startsWith("contract_") -> {
+                val invoiceId = entryId.removePrefix("contract_").toLongOrNull() ?: return@withContext false
+                val target = _contractInvoices.value.firstOrNull { it.id == invoiceId } ?: return@withContext false
+                saveContractInvoice(target.copy(isPaid = true, paidAt = newPaidAtMillis))
+                true
+            }
+            entryId.startsWith("sale_cash_") -> {
+                val saleId = entryId.removePrefix("sale_cash_").toLongOrNull() ?: return@withContext false
+                val target = _sales.value.firstOrNull { it.id == saleId } ?: return@withContext false
+                saveSale(target.copy(isCashPaid = true, cashPaidAt = newPaidAtMillis))
+                true
+            }
+            entryId.startsWith("sale_down_") -> {
+                val saleId = entryId.removePrefix("sale_down_").toLongOrNull() ?: return@withContext false
+                val target = _sales.value.firstOrNull { it.id == saleId } ?: return@withContext false
+                saveSale(target.copy(downPaymentPaid = true, downPaymentPaidAt = newPaidAtMillis))
+                true
+            }
+            entryId.startsWith("sale_inst_") -> {
+                val parts = entryId.removePrefix("sale_inst_").split("_")
+                if (parts.size != 2) return@withContext false
+                val saleId = parts[0].toLongOrNull() ?: return@withContext false
+                val instId = parts[1].toLongOrNull() ?: return@withContext false
+                val target = _sales.value.firstOrNull { it.id == saleId } ?: return@withContext false
+                if (target.installments.none { it.id == instId }) return@withContext false
+                val updatedInstallments = target.installments.map { inst ->
+                    if (inst.id == instId) inst.copy(isPaid = true, paidAt = newPaidAtMillis) else inst
+                }
+                saveSale(target.copy(installments = updatedInstallments))
+                true
+            }
+            else -> false
+        }
     }
 
     suspend fun processDueSaleReminders(

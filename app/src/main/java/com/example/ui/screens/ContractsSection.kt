@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -23,6 +24,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.model.*
+import com.example.ui.components.PaymentDateEditCard
+import com.example.ui.components.openPaymentDatePicker
 import com.example.ui.theme.*
 import java.io.File
 import java.text.NumberFormat
@@ -48,13 +51,16 @@ fun ContractsAndInvoicesContent(
     searchQuery: String,
     onEditContract: (ClientContract) -> Unit,
     onGenerateInvoiceClick: (ClientContract) -> Unit,
+    onEditInvoiceClick: (ContractInvoice) -> Unit = {},
     onSendInvoiceClick: (ContractInvoice) -> Unit,
     onToggleInvoicePaid: (ContractInvoice, Boolean) -> Unit,
+    onUpdateInvoicePaidDate: (ContractInvoice, Long) -> Unit = { _, _ -> },
     onOpenReceiptClick: (ContractInvoice) -> Unit = {},
     onOpenOverdueAlertClick: (ContractInvoice) -> Unit = {},
     onDeleteInvoice: (Long) -> Unit,
     onProcessDueInvoices: () -> Unit
 ) {
+    val context = LocalContext.current
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("pt", "BR")) }
     val dateFormat = remember { SimpleDateFormat("dd/MM/yyyy", Locale("pt", "BR")) }
 
@@ -512,6 +518,7 @@ fun ContractsAndInvoicesContent(
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clickable { onEditInvoiceClick(invoice) }
                                     .testTag("card_contract_invoice_${invoice.id}"),
                                 colors = CardDefaults.cardColors(containerColor = Color.White),
                                 shape = RoundedCornerShape(12.dp),
@@ -687,6 +694,19 @@ fun ContractsAndInvoicesContent(
                                     }
 
                                     if (invoice.isPaid) {
+                                        PaymentDateEditCard(
+                                            paidAtMillis = invoice.paidAt ?: System.currentTimeMillis(),
+                                            onClick = {
+                                                openPaymentDatePicker(
+                                                    context = context,
+                                                    initialMillis = invoice.paidAt ?: System.currentTimeMillis()
+                                                ) { picked ->
+                                                    onUpdateInvoicePaidDate(invoice, picked)
+                                                }
+                                            },
+                                            testTag = "button_edit_paid_date_contract_invoice_${invoice.id}"
+                                        )
+
                                         Button(
                                             onClick = { onOpenReceiptClick(invoice) },
                                             modifier = Modifier
@@ -705,31 +725,49 @@ fun ContractsAndInvoicesContent(
                                         }
                                     }
 
+                                    Button(
+                                        onClick = { onSendInvoiceClick(invoice) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("button_send_contract_invoice_${invoice.id}"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = BelottoBluePrimary)
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.Send,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Enviar Fatura", fontSize = 12.sp)
+                                    }
+
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Button(
-                                            onClick = { onSendInvoiceClick(invoice) },
+                                        OutlinedButton(
+                                            onClick = { onEditInvoiceClick(invoice) },
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .defaultMinSize(minHeight = 48.dp)
-                                                .testTag("button_send_contract_invoice_${invoice.id}"),
-                                            colors = ButtonDefaults.buttonColors(containerColor = BelottoBluePrimary)
+                                                .testTag("button_edit_contract_invoice_${invoice.id}")
                                         ) {
                                             Icon(
-                                                Icons.AutoMirrored.Filled.Send,
+                                                Icons.Default.Edit,
                                                 contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
+                                                modifier = Modifier.size(16.dp),
+                                                tint = BelottoBluePrimary
                                             )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Enviar Fatura", fontSize = 12.sp)
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Editar", fontSize = 12.sp)
                                         }
 
                                         OutlinedButton(
                                             onClick = { onToggleInvoicePaid(invoice, !invoice.isPaid) },
                                             modifier = Modifier
+                                                .weight(1f)
                                                 .defaultMinSize(minHeight = 48.dp)
                                                 .testTag("button_toggle_paid_contract_invoice_${invoice.id}")
                                         ) {

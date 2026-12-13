@@ -12,5 +12,6 @@ data class CompanyProfile(
     val pixKeyType: String = "E-mail",
     val bankInfo: String = "Nubank 0260 / Agência 0001 / Conta 44254566-2",
     val invoiceNotes: String = "Garantia legal de 90 dias sobre os serviços executados e peças instaladas.",
-    val logoFilePath: String? = null
+    val logoFilePath: String? = null,
+    val website: String = "www.belottoinfo.com.br"
 )

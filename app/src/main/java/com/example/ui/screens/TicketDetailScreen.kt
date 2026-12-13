@@ -31,6 +31,8 @@ import com.example.data.model.CompanyProfile
 import com.example.data.model.Ticket
 import com.example.data.model.TicketPriority
 import com.example.data.model.TicketStatus
+import com.example.ui.components.PaymentDateEditCard
+import com.example.ui.components.openPaymentDatePicker
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.MainViewModel
 import com.example.util.ActiveTimerState
@@ -223,7 +225,12 @@ fun TicketDetailScreen(
                             }
                             Button(
                                 onClick = {
-                                    viewModel.updateTicket(ticket.copy(isPaid = true))
+                                    viewModel.updateTicket(
+                                        ticket.copy(
+                                            isPaid = true,
+                                            paidAt = ticket.paidAt ?: System.currentTimeMillis()
+                                        )
+                                    )
                                     showReceiptDialog = true
                                 },
                                 modifier = Modifier
@@ -692,6 +699,22 @@ fun TicketDetailScreen(
                         }
                     }
 
+                    if (ticket.isPaid) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        PaymentDateEditCard(
+                            paidAtMillis = ticket.paidAt ?: System.currentTimeMillis(),
+                            onClick = {
+                                openPaymentDatePicker(
+                                    context = context,
+                                    initialMillis = ticket.paidAt ?: System.currentTimeMillis()
+                                ) { picked ->
+                                    viewModel.updateTicket(ticket.copy(paidAt = picked))
+                                }
+                            },
+                            testTag = "button_edit_detail_ticket_paid_date"
+                        )
+                    }
+
                     Spacer(modifier = Modifier.height(4.dp))
 
                     if (displaySeconds > 0L && (ticket.hourlyRate > 0.0 || liveLaborCost > 0.0 || ticket.fixedServiceFee <= 0.0)) {
@@ -907,9 +930,15 @@ fun TicketDetailScreen(
 
     if (showReceiptDialog) {
         ReceiptShareDialog(
-            ticket = ticket.copy(isPaid = true),
+            ticket = ticket.copy(
+                isPaid = true,
+                paidAt = ticket.paidAt ?: System.currentTimeMillis()
+            ),
             companyProfile = companyProfile,
             client = matchedClient,
+            onUpdatePaidDate = { picked ->
+                viewModel.updateTicket(ticket.copy(isPaid = true, paidAt = picked))
+            },
             onDismiss = { showReceiptDialog = false }
         )
     }

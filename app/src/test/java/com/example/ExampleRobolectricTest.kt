@@ -1919,4 +1919,551 @@ class ExampleRobolectricTest {
     assertEquals("application/pdf", attachment.mimeType)
     org.junit.Assert.assertTrue(java.io.File(attachment.localFilePath).exists())
   }
+
+  @Test
+  fun `ticket invoice preserves full multi-line applied solution without 120-char truncation`() {
+    val longSolution = "Realizada substituição completa da placa de rede, atualização de firmware do switch gerenciável, " +
+        "reorganização de cabos no rack principal e testes finais de velocidade Gigabit em todas as estações de trabalho."
+    val ticket = com.example.data.model.Ticket(
+        id = 77L,
+        ticketNumber = "#CH-877",
+        clientId = 1L,
+        clientName = "Empresa Beta",
+        title = "Manutenção de Rede",
+        description = "Queda de conexão",
+        fixedServiceFee = 320.0,
+        technicianNotes = longSolution,
+        solutionNotes = "Backup validado e sistema operando em 100%."
+    )
+    val resolved = com.example.util.ExportHelper.resolveAppliedSolutionText(ticket)
+    org.junit.Assert.assertTrue(resolved.contains("todas as estações de trabalho."))
+    org.junit.Assert.assertTrue(resolved.contains("Backup validado"))
+
+    val company = com.example.data.model.CompanyProfile(companyName = "Belotto Tech")
+    val waText = com.example.util.ExportHelper.buildInvoiceWhatsAppText(ticket, company)
+    org.junit.Assert.assertTrue(waText.contains("todas as estações de trabalho."))
+    org.junit.Assert.assertTrue(waText.contains("Backup validado"))
+
+    val emailBody = com.example.util.ExportHelper.buildTicketInvoiceEmailBody(
+        ticket = ticket,
+        company = company,
+        includePdfInvoice = true
+    )
+    org.junit.Assert.assertTrue(emailBody.contains("Solução Aplicada:"))
+    org.junit.Assert.assertTrue(emailBody.contains("todas as estações de trabalho."))
+    org.junit.Assert.assertTrue(emailBody.contains("Backup validado"))
+  }
+
+  @Test
+  fun `all client WhatsApp and email documents end with Belotto official website`() {
+    val siteUrl = "www.belottoinfo.com.br"
+    val company = com.example.data.model.CompanyProfile(
+        companyName = "Belotto Informática",
+        technicianName = "Luis Belotto",
+        phone = "(45) 99107-0534",
+        email = "luis@belottoinfo.com.br",
+        website = "https://www.belottoinfo.com.br"
+    )
+    assertEquals(siteUrl, com.example.util.ExportHelper.resolveCompanyWebsite(company.copy(website = "")))
+    assertEquals(siteUrl, com.example.util.ExportHelper.resolveCompanyWebsite(company))
+    assertEquals(siteUrl, com.example.util.ExportHelper.resolveCompanyWebsite(company.copy(website = "HTTP://www.belottoinfo.com.br")))
+
+    val ticket = com.example.data.model.Ticket(
+        id = 91L,
+        ticketNumber = "#CH-91",
+        clientId = 1L,
+        clientName = "Mercado Central",
+        title = "Manutenção Servidor",
+        description = "Revisão geral no servidor",
+        fixedServiceFee = 250.0,
+        isPaid = true
+    )
+    val quote = com.example.data.model.Quote(
+        id = 1L,
+        quoteNumber = "#ORC-91",
+        clientName = "Mercado Central",
+        title = "Troca de Switch",
+        items = listOf(com.example.data.model.QuoteItem(1L, "Switch Gigabit", 1.0, 450.0))
+    )
+    val invoice = com.example.data.model.ContractInvoice(
+        id = 1L,
+        invoiceNumber = "#FAT-91",
+        contractId = 1L,
+        contractNumber = "#CTR-91",
+        clientId = 1L,
+        clientName = "Mercado Central",
+        title = "Contrato Mensal",
+        referenceLabel = "Dezembro/2026",
+        periodStartAt = 1000L,
+        periodEndAt = 2000L,
+        dueDate = 3000L,
+        amount = 800.0,
+        isPaid = true,
+        paidAt = 3100L
+    )
+    val installment = com.example.data.model.SaleInstallment(
+        id = 1L,
+        number = 1,
+        totalInstallments = 2,
+        dueDate = System.currentTimeMillis() + 86_400_000L,
+        amount = 200.0
+    )
+    val sale = com.example.data.model.Sale(
+        id = 1L,
+        saleNumber = "#VND-91",
+        clientId = 1L,
+        clientName = "Mercado Central",
+        title = "Nobreak 1200VA",
+        items = listOf(com.example.data.model.SaleItem(1L, "Nobreak 1200VA", 1.0, 400.0)),
+        paymentType = com.example.data.model.SalePaymentType.PARCELADO,
+        installments = listOf(installment)
+    )
+
+    val whatsAppMessages = listOf(
+        com.example.util.ExportHelper.buildInvoiceWhatsAppText(ticket, company),
+        com.example.util.ExportHelper.buildReceiptWhatsAppText(ticket, company),
+        com.example.util.ExportHelper.buildRatSummaryText(ticket, company),
+        com.example.util.QuoteExportHelper.buildQuoteWhatsAppText(quote, company),
+        com.example.util.ExportHelper.buildContractInvoiceWhatsAppText(invoice, company),
+        com.example.util.ExportHelper.buildContractReceiptWhatsAppText(invoice, company),
+        com.example.util.ExportHelper.buildContractOverdueWhatsAppText(invoice, company, 5),
+        com.example.util.ExportHelper.buildSaleWhatsAppText(sale, company),
+        com.example.util.ExportHelper.buildSaleInstallmentReminderWhatsAppText(sale, installment, company)
+    )
+    whatsAppMessages.forEach { msg ->
+      org.junit.Assert.assertFalse("Expected NO website in WhatsApp text:\n$msg", msg.contains(siteUrl))
+      org.junit.Assert.assertFalse("Expected NO *Site:* label in WhatsApp text:\n$msg", msg.contains("*Site:*"))
+    }
+
+    val emailMessages = listOf(
+        com.example.util.ExportHelper.buildTicketInvoiceEmailBody(ticket, company, includePdfInvoice = true),
+        com.example.util.ExportHelper.buildContractInvoiceEmailBody(invoice, company, hasPdfAttachment = true),
+        com.example.util.ExportHelper.buildContractReceiptEmailBody(invoice, company, hasPdfAttachment = true),
+        com.example.util.ExportHelper.buildContractOverdueEmailBody(invoice, company, 5),
+        com.example.util.ExportHelper.buildSaleInstallmentReminderEmailBody(sale, installment, company),
+        com.example.util.SaleExportHelper.buildSaleEmailBody(sale, company, hasPdfAttachment = true)
+    )
+    emailMessages.forEach { msg ->
+      org.junit.Assert.assertTrue("Expected website at end of email:\n$msg", msg.endsWith(siteUrl))
+      org.junit.Assert.assertFalse("Expected NO https:// in email:\n$msg", msg.contains("https://", ignoreCase = true))
+      org.junit.Assert.assertFalse("Expected NO http:// in email:\n$msg", msg.contains("http://", ignoreCase = true))
+      org.junit.Assert.assertFalse("Expected NO Site: prefix in email:\n$msg", msg.contains("Site:", ignoreCase = true))
+    }
+
+    val issuedBy = com.example.util.ExportHelper.buildReceiptIssuedByLine(company)
+    assertEquals("Recibo emitido por Luis Belotto • luis@belottoinfo.com.br", issuedBy)
+    org.junit.Assert.assertFalse(issuedBy.contains(company.phone))
+    org.junit.Assert.assertFalse(issuedBy.contains("("))
+    org.junit.Assert.assertFalse(issuedBy.contains(")"))
+  }
+
+  @Test
+  fun `editing created recurring ContractInvoice persists all fields and recalculates totals`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val repo = com.example.data.repository.TechDeskRepository(app)
+    kotlinx.coroutines.runBlocking {
+      val savedClient = repo.saveClient(
+          com.example.data.model.Client(
+              name = "Supermercado Estrela",
+              email = "compras@estrela.com.br",
+              branches = listOf("Matriz", "Filial Centro")
+          )
+      )
+      val savedSale = repo.saveSale(
+          com.example.data.model.Sale(
+              saleNumber = "#VND-888",
+              clientId = savedClient.id,
+              clientName = savedClient.name,
+              title = "Leitor Código de Barras",
+              items = listOf(com.example.data.model.SaleItem(1L, "Leitor USB", 1.0, 220.0)),
+              paymentType = com.example.data.model.SalePaymentType.A_VISTA
+          )
+      )
+      val savedContract = repo.saveContract(
+          com.example.data.model.ClientContract(
+              contractNumber = "#CTR-888",
+              clientId = savedClient.id,
+              clientName = savedClient.name,
+              clientBranch = "Matriz",
+              clientEmail = "compras@estrela.com.br",
+              title = "Suporte Mensal TI",
+              description = "Atendimento remoto e presencial",
+              amount = 750.0,
+              dueDay = 10
+          )
+      )
+      val (_, createdInvoice) = repo.generateInvoiceForContract(
+          contract = savedContract,
+          advanceCycle = false,
+          customAmount = 750.0,
+          customReferenceLabel = "Outubro/2026"
+      )
+      assertEquals(750.0, createdInvoice.amount, 0.001)
+
+      val included = com.example.data.model.ContractBillingHelper.toIncludedSale(savedSale)
+      val newDueDate = createdInvoice.dueDate + 5L * 86_400_000L
+      val updatedPeriod = com.example.data.model.ContractBillingHelper.calculateBillingPeriod(
+          billingDate = newDueDate,
+          recurrence = savedContract.recurrence
+      )
+      val edited = createdInvoice.copy(
+          title = "Suporte Mensal + Infraestrutura",
+          description = "Manutenção servidores e PDVs",
+          referenceLabel = "Outubro/2026 (Revisada)",
+          clientBranch = "Filial Centro",
+          clientEmail = "financeiro@estrela.com.br, compras@estrela.com.br",
+          dueDate = newDueDate,
+          periodStartAt = updatedPeriod.startAt,
+          periodEndAt = updatedPeriod.endAt,
+          contractBaseAmount = 850.0,
+          includedSales = listOf(included),
+          amount = 850.0 + included.amount,
+          isPaid = true,
+          paidAt = 1_760_000_000_000L
+      )
+      repo.saveContractInvoice(edited)
+
+      val reloadedRepo = com.example.data.repository.TechDeskRepository(app)
+      val reloadedInvoice = reloadedRepo.contractInvoices.value.first { it.id == createdInvoice.id }
+      assertEquals(createdInvoice.invoiceNumber, reloadedInvoice.invoiceNumber)
+      assertEquals("Suporte Mensal + Infraestrutura", reloadedInvoice.title)
+      assertEquals("Manutenção servidores e PDVs", reloadedInvoice.description)
+      assertEquals("Outubro/2026 (Revisada)", reloadedInvoice.referenceLabel)
+      assertEquals("Filial Centro", reloadedInvoice.clientBranch)
+      assertEquals("financeiro@estrela.com.br, compras@estrela.com.br", reloadedInvoice.clientEmail)
+      assertEquals(newDueDate, reloadedInvoice.dueDate)
+      assertEquals(850.0, reloadedInvoice.contractBaseAmount, 0.001)
+      assertEquals(1, reloadedInvoice.includedSales.size)
+      assertEquals(1070.0, reloadedInvoice.amount, 0.001)
+      assertEquals(true, reloadedInvoice.isPaid)
+
+      val company = com.example.data.model.CompanyProfile(companyName = "Belotto Tech")
+      val waText = com.example.util.ExportHelper.buildContractInvoiceWhatsAppText(reloadedInvoice, company)
+      org.junit.Assert.assertTrue(waText.contains("Outubro/2026 (Revisada)"))
+      org.junit.Assert.assertTrue(waText.contains("Suporte Mensal + Infraestrutura"))
+      org.junit.Assert.assertTrue(waText.contains("1.070,00"))
+    }
+  }
+
+  @Test
+  fun `sale email builder with official site, WhatsApp without site, and client sale filtering work properly`() {
+    val company = com.example.data.model.CompanyProfile(
+        companyName = "Belotto Informática",
+        technicianName = "Luis Belotto",
+        phone = "(45) 99107-0534",
+        email = "luis@belottoinfo.com.br",
+        pixKey = "luis@belottoinfo.com.br",
+        pixKeyType = "E-mail"
+    )
+    val client = com.example.data.model.Client(
+        id = 42L,
+        name = "Mercado Bom Preço",
+        document = "12.345.678/0001-90",
+        phone = "(45) 99988-7766",
+        email = "financeiro@bompreco.com.br"
+    )
+    val sale = com.example.data.model.Sale(
+        id = 420L,
+        saleNumber = "#VND-420",
+        clientId = client.id,
+        clientName = client.name,
+        clientBranch = "Matriz",
+        clientEmail = client.email,
+        title = "Servidor Dell + Nobreak",
+        items = listOf(
+            com.example.data.model.SaleItem(1L, "Servidor Dell PowerEdge", 1.0, 4200.0),
+            com.example.data.model.SaleItem(2L, "Nobreak 1500VA", 1.0, 800.0)
+        ),
+        discount = 200.0,
+        paymentType = com.example.data.model.SalePaymentType.A_VISTA,
+        paymentMethod = com.example.data.model.SalePaymentMethod.PIX,
+        isCashPaid = false,
+        notes = "Garantia de 12 meses"
+    )
+    val otherSale = com.example.data.model.Sale(
+        id = 421L,
+        saleNumber = "#VND-421",
+        clientId = 99L,
+        clientName = "Outro Cliente",
+        title = "Mouse USB",
+        items = listOf(com.example.data.model.SaleItem(1L, "Mouse USB", 1.0, 50.0))
+    )
+
+    val candidateSales = com.example.data.model.ContractBillingHelper.resolveCandidateSalesForClient(
+        clientId = client.id,
+        clientName = client.name,
+        sales = listOf(sale, otherSale)
+    )
+    assertEquals(listOf(sale), candidateSales)
+
+    val emailSubject = com.example.util.ExportHelper.buildSaleEmailSubject(sale, company)
+    org.junit.Assert.assertTrue(emailSubject.contains("#VND-420"))
+    org.junit.Assert.assertTrue(emailSubject.contains("Mercado Bom Preço"))
+
+    val emailBodyWithPdf = com.example.util.ExportHelper.buildSaleEmailBody(sale, company, hasPdfAttachment = true)
+    org.junit.Assert.assertTrue(emailBodyWithPdf.contains("comprovante em PDF referente à venda #VND-420"))
+    org.junit.Assert.assertTrue(emailBodyWithPdf.contains("Servidor Dell PowerEdge"))
+    org.junit.Assert.assertTrue(emailBodyWithPdf.contains("4.800,00"))
+    org.junit.Assert.assertTrue(emailBodyWithPdf.contains("luis@belottoinfo.com.br"))
+    org.junit.Assert.assertTrue(emailBodyWithPdf.endsWith("www.belottoinfo.com.br"))
+    org.junit.Assert.assertFalse(emailBodyWithPdf.contains("https://", ignoreCase = true))
+
+    val emailBodyTextOnly = com.example.util.ExportHelper.buildSaleEmailBody(sale, company, hasPdfAttachment = false)
+    org.junit.Assert.assertTrue(emailBodyTextOnly.contains("detalhamento referente à venda #VND-420"))
+    org.junit.Assert.assertTrue(emailBodyTextOnly.endsWith("www.belottoinfo.com.br"))
+    org.junit.Assert.assertFalse(emailBodyTextOnly.contains("https://", ignoreCase = true))
+
+    val waText = com.example.util.ExportHelper.buildSaleWhatsAppText(sale, company)
+    org.junit.Assert.assertTrue(waText.contains("#VND-420"))
+    org.junit.Assert.assertFalse(waText.contains("www.belottoinfo.com.br"))
+  }
+
+  @Test
+  fun `contract and ticket invoice email bodies list both fiscal notes and attached sale PDFs`() {
+    val company = com.example.data.model.CompanyProfile(
+        companyName = "Belotto Informática",
+        technicianName = "Luis Belotto",
+        pixKey = "luis@belottoinfo.com.br"
+    )
+    val nfAttachment = com.example.data.model.InvoiceAttachment(
+        id = 1L,
+        displayName = "NFSe_1234.pdf",
+        localFilePath = "/tmp/nfse_1234.pdf",
+        mimeType = "application/pdf"
+    )
+    val contractInvoice = com.example.data.model.ContractInvoice(
+        id = 55L,
+        invoiceNumber = "#FAT-550",
+        contractId = 5L,
+        contractNumber = "#CTR-050",
+        clientId = 10L,
+        clientName = "Supermercado Estrela",
+        title = "Suporte Mensal TI",
+        referenceLabel = "Novembro/2026",
+        periodStartAt = 1000L,
+        periodEndAt = 2000L,
+        dueDate = 3000L,
+        amount = 1400.0,
+        fiscalNoteAttachments = listOf(nfAttachment)
+    )
+    val contractEmailBody = com.example.util.ExportHelper.buildContractInvoiceEmailBody(
+        invoice = contractInvoice,
+        company = company,
+        hasPdfAttachment = true,
+        hasAttendanceReport = true,
+        pdfMode = com.example.util.ContractPdfMode.INVOICE_AND_ATTENDANCE,
+        attachedSaleNumbers = listOf("#VND-301", "#VND-302")
+    )
+    org.junit.Assert.assertTrue(contractEmailBody.contains("NFSe_1234.pdf"))
+    org.junit.Assert.assertTrue(contractEmailBody.contains("#VND-301, #VND-302"))
+    org.junit.Assert.assertTrue(contractEmailBody.endsWith("www.belottoinfo.com.br"))
+    org.junit.Assert.assertFalse(contractEmailBody.contains("https://", ignoreCase = true))
+
+    val ticket = com.example.data.model.Ticket(
+        id = 66L,
+        ticketNumber = "#CH-660",
+        clientId = 10L,
+        clientName = "Supermercado Estrela",
+        title = "Instalação de Switch",
+        description = "Configuração de switch gerenciável",
+        fixedServiceFee = 350.0,
+        fiscalNoteAttachments = listOf(nfAttachment)
+    )
+    val ticketEmailBody = com.example.util.ExportHelper.buildTicketInvoiceEmailBody(
+        ticket = ticket,
+        company = company,
+        includePdfInvoice = true,
+        attachmentNames = listOf("NFSe_1234.pdf"),
+        attachedSaleNumbers = listOf("#VND-301")
+    )
+    org.junit.Assert.assertTrue(ticketEmailBody.contains("NFSe_1234.pdf"))
+    org.junit.Assert.assertTrue(ticketEmailBody.contains("#VND-301"))
+    org.junit.Assert.assertTrue(ticketEmailBody.endsWith("www.belottoinfo.com.br"))
+    org.junit.Assert.assertFalse(ticketEmailBody.contains("https://", ignoreCase = true))
+  }
+
+  @Test
+  fun `updateReceivedPaymentDate updates paidAt across all origins and re-buckets FinancialAggregator`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = com.example.data.repository.TechDeskRepository(context)
+
+    val novMillis = java.util.Calendar.getInstance().apply {
+      set(2026, java.util.Calendar.NOVEMBER, 10, 12, 0, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    val decMillis = java.util.Calendar.getInstance().apply {
+      set(2026, java.util.Calendar.DECEMBER, 18, 12, 0, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    lateinit var savedTicket: com.example.data.model.Ticket
+    lateinit var savedInvoice: com.example.data.model.ContractInvoice
+    lateinit var savedCashSale: com.example.data.model.Sale
+    lateinit var savedInstallmentSale: com.example.data.model.Sale
+
+    kotlinx.coroutines.runBlocking {
+      savedTicket = repo.saveTicket(
+          com.example.data.model.Ticket(
+              id = 0L,
+              ticketNumber = "",
+              clientId = 1L,
+              clientName = "Cliente Pagamento",
+              title = "Reparo PDV",
+              description = "Reparo de fonte",
+              fixedServiceFee = 200.0,
+              isPaid = true,
+              paidAt = novMillis
+          )
+      )
+      savedInvoice = repo.saveContractInvoice(
+          com.example.data.model.ContractInvoice(
+              id = 0L,
+              invoiceNumber = "",
+              contractId = 1L,
+              contractNumber = "#CTR-1",
+              clientId = 1L,
+              clientName = "Cliente Pagamento",
+              title = "Contrato Mensal",
+              referenceLabel = "Novembro/2026",
+              periodStartAt = novMillis,
+              periodEndAt = novMillis,
+              dueDate = novMillis,
+              amount = 500.0,
+              isPaid = true,
+              paidAt = novMillis
+          )
+      )
+      savedCashSale = repo.saveSale(
+          com.example.data.model.Sale(
+              id = 0L,
+              saleNumber = "",
+              clientId = 1L,
+              clientName = "Cliente Pagamento",
+              title = "Venda À Vista",
+              items = listOf(com.example.data.model.SaleItem(1L, "SSD 480GB", 1.0, 300.0)),
+              paymentType = com.example.data.model.SalePaymentType.A_VISTA,
+              isCashPaid = true,
+              cashPaidAt = novMillis,
+              saleDate = novMillis
+          )
+      )
+      savedInstallmentSale = repo.saveSale(
+          com.example.data.model.Sale(
+              id = 0L,
+              saleNumber = "",
+              clientId = 1L,
+              clientName = "Cliente Pagamento",
+              title = "Venda Parcelada",
+              items = listOf(com.example.data.model.SaleItem(2L, "Notebook", 1.0, 1000.0)),
+              paymentType = com.example.data.model.SalePaymentType.PARCELADO,
+              downPayment = 400.0,
+              downPaymentPaid = true,
+              downPaymentPaidAt = novMillis,
+              installmentCount = 2,
+              firstDueDate = novMillis,
+              installments = listOf(
+                  com.example.data.model.SaleInstallment(id = 10L, number = 1, totalInstallments = 2, amount = 300.0, dueDate = novMillis, isPaid = true, paidAt = novMillis),
+                  com.example.data.model.SaleInstallment(id = 11L, number = 2, totalInstallments = 2, amount = 300.0, dueDate = decMillis, isPaid = false, paidAt = null)
+              ),
+              saleDate = novMillis
+          )
+      )
+    }
+
+    val initialNovSummary = com.example.data.model.FinancialAggregator.buildSummary(
+        tickets = repo.tickets.value,
+        contractInvoices = repo.contractInvoices.value,
+        sales = repo.sales.value,
+        period = com.example.data.model.FinancialPeriod.MES,
+        selectedYear = 2026,
+        selectedMonthZeroBased = java.util.Calendar.NOVEMBER
+    )
+    assertEquals(5, initialNovSummary.entries.size)
+    assertEquals(1700.0, initialNovSummary.totalReceived, 0.01)
+
+    kotlinx.coroutines.runBlocking {
+      org.junit.Assert.assertTrue(repo.updateReceivedPaymentDate("ticket_${savedTicket.id}", decMillis))
+      org.junit.Assert.assertTrue(repo.updateReceivedPaymentDate("contract_${savedInvoice.id}", decMillis))
+      org.junit.Assert.assertTrue(repo.updateReceivedPaymentDate("sale_cash_${savedCashSale.id}", decMillis))
+      org.junit.Assert.assertTrue(repo.updateReceivedPaymentDate("sale_down_${savedInstallmentSale.id}", decMillis))
+      org.junit.Assert.assertTrue(repo.updateReceivedPaymentDate("sale_inst_${savedInstallmentSale.id}_10", decMillis))
+      org.junit.Assert.assertFalse(repo.updateReceivedPaymentDate("unknown_999", decMillis))
+    }
+
+    assertEquals(decMillis, repo.tickets.value.first { it.id == savedTicket.id }.paidAt)
+    assertEquals(decMillis, repo.contractInvoices.value.first { it.id == savedInvoice.id }.paidAt)
+    assertEquals(decMillis, repo.sales.value.first { it.id == savedCashSale.id }.cashPaidAt)
+    val updatedParcelado = repo.sales.value.first { it.id == savedInstallmentSale.id }
+    assertEquals(decMillis, updatedParcelado.downPaymentPaidAt)
+    assertEquals(decMillis, updatedParcelado.installments.first { it.id == 10L }.paidAt)
+    assertEquals(null, updatedParcelado.installments.first { it.id == 11L }.paidAt)
+
+    val novAfterMove = com.example.data.model.FinancialAggregator.buildSummary(
+        tickets = repo.tickets.value,
+        contractInvoices = repo.contractInvoices.value,
+        sales = repo.sales.value,
+        period = com.example.data.model.FinancialPeriod.MES,
+        selectedYear = 2026,
+        selectedMonthZeroBased = java.util.Calendar.NOVEMBER
+    )
+    assertEquals(0, novAfterMove.entries.size)
+    assertEquals(0.0, novAfterMove.totalReceived, 0.01)
+
+    val decAfterMove = com.example.data.model.FinancialAggregator.buildSummary(
+        tickets = repo.tickets.value,
+        contractInvoices = repo.contractInvoices.value,
+        sales = repo.sales.value,
+        period = com.example.data.model.FinancialPeriod.MES,
+        selectedYear = 2026,
+        selectedMonthZeroBased = java.util.Calendar.DECEMBER
+    )
+    assertEquals(5, decAfterMove.entries.size)
+    assertEquals(1700.0, decAfterMove.totalReceived, 0.01)
+  }
+
+  @Test
+  fun `receipt WhatsApp messages reflect edited ticket and contract paidAt dates`() {
+    val company = com.example.data.model.CompanyProfile(
+        companyName = "Belotto Tech",
+        technicianName = "Luis Belotto"
+    )
+    val customPaidAt = java.util.Calendar.getInstance().apply {
+      set(2026, java.util.Calendar.OCTOBER, 15, 12, 0, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    val ticket = com.example.data.model.Ticket(
+        id = 123L,
+        ticketNumber = "#CH-123",
+        clientId = 1L,
+        clientName = "Padaria Real",
+        title = "Troca de SSD",
+        description = "Substituição de SSD",
+        fixedServiceFee = 180.0,
+        isPaid = true,
+        paidAt = customPaidAt
+    )
+    val ticketReceiptText = com.example.util.ExportHelper.buildReceiptWhatsAppText(ticket, company)
+    org.junit.Assert.assertTrue(ticketReceiptText.contains("Data do Pagamento:* 15/10/2026"))
+
+    val invoice = com.example.data.model.ContractInvoice(
+        id = 456L,
+        invoiceNumber = "#FAT-456",
+        contractId = 2L,
+        contractNumber = "#CTR-002",
+        clientId = 1L,
+        clientName = "Padaria Real",
+        title = "Suporte Mensal",
+        referenceLabel = "Outubro/2026",
+        periodStartAt = customPaidAt,
+        periodEndAt = customPaidAt,
+        dueDate = customPaidAt,
+        amount = 650.0,
+        isPaid = true,
+        paidAt = customPaidAt
+    )
+    val contractReceiptText = com.example.util.ExportHelper.buildContractReceiptWhatsAppText(invoice, company)
+    org.junit.Assert.assertTrue(contractReceiptText.contains("Data do Pagamento:* 15/10/2026"))
+  }
 }

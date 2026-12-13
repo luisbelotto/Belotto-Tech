@@ -32,8 +32,12 @@ import com.example.R
 import com.example.data.model.Client
 import com.example.data.model.CompanyProfile
 import com.example.data.model.ContractBillingHelper
+import com.example.data.model.Sale
 import com.example.data.model.Ticket
+import com.example.ui.components.AttachSalePdfsCard
 import com.example.ui.components.FiscalNoteAttachmentsCard
+import com.example.ui.components.PaymentDateEditCard
+import com.example.ui.components.openPaymentDatePicker
 import com.example.ui.theme.BackgroundLight
 import com.example.ui.theme.BelottoBlueDark
 import com.example.ui.theme.BelottoBluePrimary
@@ -50,6 +54,8 @@ fun InvoiceScreen(
     ticket: Ticket,
     companyProfile: CompanyProfile,
     client: Client? = null,
+    sales: List<Sale> = emptyList(),
+    clients: List<Client> = emptyList(),
     onBack: () -> Unit,
     onMarkPaid: () -> Unit,
     onUpdateTicket: ((Ticket) -> Unit)? = null
@@ -64,6 +70,27 @@ fun InvoiceScreen(
     var showReceiptDialog by remember { mutableStateOf(false) }
     var localAttachments by remember(ticket.id, ticket.fiscalNoteAttachments) {
         mutableStateOf(ticket.fiscalNoteAttachments)
+    }
+    val candidateSales = remember(ticket.clientId, ticket.clientName, sales) {
+        ContractBillingHelper.resolveCandidateSalesForClient(
+            clientId = ticket.clientId,
+            clientName = ticket.clientName,
+            sales = sales
+        )
+    }
+    var selectedPdfSaleIds by remember(ticket.id) {
+        mutableStateOf<Set<Long>>(emptySet())
+    }
+    val selectedPdfSales = remember(candidateSales, selectedPdfSaleIds) {
+        candidateSales.filter { it.id in selectedPdfSaleIds }
+    }
+    val attachmentBadge = remember(localAttachments.size, selectedPdfSales.size) {
+        when {
+            localAttachments.isNotEmpty() && selectedPdfSales.isNotEmpty() -> " (+NF +Venda)"
+            localAttachments.isNotEmpty() -> " (+NF)"
+            selectedPdfSales.isNotEmpty() -> " (+Venda)"
+            else -> ""
+        }
     }
     val effectiveTicket = remember(ticket, localAttachments) {
         ticket.copy(fiscalNoteAttachments = localAttachments)
@@ -400,6 +427,38 @@ fun InvoiceScreen(
                         )
                     }
 
+                    val appliedSolution = remember(ticket.technicianNotes, ticket.solutionNotes) {
+                        ExportHelper.resolveAppliedSolutionText(ticket)
+                    }
+                    if (appliedSolution.isNotBlank()) {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("card_invoice_applied_solution"),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFFF8FAFC)),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Color(0xFFE2E8F0))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "SOLUÇÃO APLICADA",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    color = BelottoBluePrimary
+                                )
+                                Text(
+                                    text = appliedSolution,
+                                    fontSize = 12.5.sp,
+                                    color = Color(0xFF334155),
+                                    lineHeight = 18.sp
+                                )
+                            }
+                        }
+                    }
+
                     // Payment details / Pix
                     if (companyProfile.pixKey.isNotBlank()) {
                         Card(
@@ -424,6 +483,14 @@ fun InvoiceScreen(
                             color = Color(0xFF94A3B8)
                         )
                     }
+
+                    Text(
+                        text = ExportHelper.resolveCompanyWebsite(companyProfile),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = BelottoBluePrimary,
+                        modifier = Modifier.testTag("text_invoice_company_website")
+                    )
                 }
             }
 
@@ -437,6 +504,14 @@ fun InvoiceScreen(
                 testTagPrefix = "ticket_invoice_nf"
             )
 
+            AttachSalePdfsCard(
+                clientName = ticket.clientName,
+                candidateSales = candidateSales,
+                selectedSaleIds = selectedPdfSaleIds,
+                onSelectionChanged = { selectedPdfSaleIds = it },
+                testTagPrefix = "ticket_invoice_sale_pdf"
+            )
+
             // Share Options Row (WhatsApp & E-mail + PDF)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -444,7 +519,14 @@ fun InvoiceScreen(
             ) {
                 Button(
                     onClick = {
-                        ExportHelper.shareInvoiceWhatsAppText(context, effectiveTicket, companyProfile)
+                        ExportHelper.shareInvoiceWhatsAppText(
+                            context = context,
+                            ticket = effectiveTicket,
+                            company = companyProfile,
+                            attachedSales = selectedPdfSales,
+                            clients = clients,
+                            client = client
+                        )
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -456,7 +538,7 @@ fun InvoiceScreen(
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (localAttachments.isNotEmpty()) "WhatsApp (+NF)" else "WhatsApp",
+                        text = "WhatsApp$attachmentBadge",
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
                     )
@@ -474,7 +556,7 @@ fun InvoiceScreen(
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (localAttachments.isNotEmpty()) "E-mail (+NF)" else "E-mail",
+                        text = "E-mail$attachmentBadge",
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
                     )
@@ -483,7 +565,14 @@ fun InvoiceScreen(
 
             OutlinedButton(
                 onClick = {
-                    ExportHelper.shareInvoice(context, effectiveTicket, companyProfile, client)
+                    ExportHelper.shareInvoice(
+                        context = context,
+                        ticket = effectiveTicket,
+                        company = companyProfile,
+                        client = client,
+                        attachedSales = selectedPdfSales,
+                        clients = clients
+                    )
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -494,9 +583,13 @@ fun InvoiceScreen(
             ) {
                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(17.dp), tint = BelottoBluePrimary)
                 Spacer(modifier = Modifier.width(6.dp))
+                val pdfExtrasText = buildList {
+                    if (localAttachments.isNotEmpty()) add("${localAttachments.size} NF")
+                    if (selectedPdfSales.isNotEmpty()) add("${selectedPdfSales.size} Venda(s)")
+                }.joinToString(" + ")
                 Text(
-                    text = if (localAttachments.isNotEmpty()) {
-                        "Enviar Fatura em PDF (+ ${localAttachments.size} NF)"
+                    text = if (pdfExtrasText.isNotEmpty()) {
+                        "Enviar Fatura em PDF (+ $pdfExtrasText)"
                     } else {
                         "Enviar Fatura em PDF"
                     },
@@ -547,6 +640,19 @@ fun InvoiceScreen(
                                 color = Color(0xFF065F46)
                             )
                         }
+                        PaymentDateEditCard(
+                            paidAtMillis = effectiveTicket.paidAt ?: System.currentTimeMillis(),
+                            onClick = {
+                                openPaymentDatePicker(
+                                    context = context,
+                                    initialMillis = effectiveTicket.paidAt ?: System.currentTimeMillis()
+                                ) { picked ->
+                                    onUpdateTicket?.invoke(effectiveTicket.copy(isPaid = true, paidAt = picked))
+                                    Toast.makeText(context, "Data do pagamento atualizada!", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            testTag = "button_edit_ticket_paid_date"
+                        )
                         Button(
                             onClick = { showReceiptDialog = true },
                             modifier = Modifier
@@ -568,9 +674,17 @@ fun InvoiceScreen(
 
     if (showReceiptDialog) {
         ReceiptShareDialog(
-            ticket = effectiveTicket.copy(isPaid = true),
+            ticket = effectiveTicket.copy(
+                isPaid = true,
+                paidAt = effectiveTicket.paidAt ?: System.currentTimeMillis()
+            ),
             companyProfile = companyProfile,
             client = client,
+            onUpdatePaidDate = onUpdateTicket?.let { updater ->
+                { picked ->
+                    updater(effectiveTicket.copy(isPaid = true, paidAt = picked))
+                }
+            },
             onDismiss = { showReceiptDialog = false }
         )
     }
@@ -603,7 +717,9 @@ fun InvoiceScreen(
                     company = companyProfile,
                     recipientEmailsOverride = emails,
                     attachInvoicePdf = attachPdf,
-                    client = client
+                    client = client,
+                    attachedSales = selectedPdfSales,
+                    clients = clients
                 )
                 if (!ok) {
                     Toast.makeText(context, "Não foi possível abrir o aplicativo de e-mail.", Toast.LENGTH_SHORT).show()
@@ -626,17 +742,29 @@ fun InvoiceScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = if (localAttachments.isNotEmpty()) {
-                            "Escolha o canal de envio (as ${localAttachments.size} nota(s) fiscal(is) anexada(s) irão junto):"
-                        } else {
-                            "Escolha o formato para enviar a fatura ao cliente:"
+                        text = when {
+                            localAttachments.isNotEmpty() && selectedPdfSales.isNotEmpty() ->
+                                "Escolha o canal de envio (${localAttachments.size} NF e ${selectedPdfSales.size} PDF(s) de venda irão junto):"
+                            localAttachments.isNotEmpty() ->
+                                "Escolha o canal de envio (as ${localAttachments.size} nota(s) fiscal(is) anexada(s) irão junto):"
+                            selectedPdfSales.isNotEmpty() ->
+                                "Escolha o canal de envio (${selectedPdfSales.size} PDF(s) de venda irão junto):"
+                            else ->
+                                "Escolha o formato para enviar a fatura ao cliente:"
                         },
                         fontSize = 13.sp,
                         color = Color(0xFF64748B)
                     )
                     Button(
                         onClick = {
-                            ExportHelper.shareInvoiceWhatsAppText(context, effectiveTicket, companyProfile)
+                            ExportHelper.shareInvoiceWhatsAppText(
+                                context = context,
+                                ticket = effectiveTicket,
+                                company = companyProfile,
+                                attachedSales = selectedPdfSales,
+                                clients = clients,
+                                client = client
+                            )
                             showShareDialog = false
                         },
                         modifier = Modifier
@@ -649,7 +777,7 @@ fun InvoiceScreen(
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (localAttachments.isNotEmpty()) "Enviar via WhatsApp (+NF)" else "Enviar Texto via WhatsApp",
+                            text = if (attachmentBadge.isNotEmpty()) "Enviar via WhatsApp$attachmentBadge" else "Enviar Texto via WhatsApp",
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -668,13 +796,20 @@ fun InvoiceScreen(
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (localAttachments.isNotEmpty()) "Enviar por E-mail (+NF)" else "Enviar por E-mail",
+                            text = "Enviar por E-mail$attachmentBadge",
                             fontWeight = FontWeight.Bold
                         )
                     }
                     Button(
                         onClick = {
-                            ExportHelper.shareInvoice(context, effectiveTicket, companyProfile, client)
+                            ExportHelper.shareInvoice(
+                                context = context,
+                                ticket = effectiveTicket,
+                                company = companyProfile,
+                                client = client,
+                                attachedSales = selectedPdfSales,
+                                clients = clients
+                            )
                             showShareDialog = false
                         },
                         modifier = Modifier
@@ -687,7 +822,7 @@ fun InvoiceScreen(
                         Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (localAttachments.isNotEmpty()) "Enviar Fatura em PDF (+NF)" else "Enviar Fatura em PDF",
+                            text = "Enviar Fatura em PDF$attachmentBadge",
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -723,10 +858,17 @@ fun ReceiptShareDialog(
     ticket: Ticket,
     companyProfile: CompanyProfile,
     client: Client? = null,
+    onUpdatePaidDate: ((Long) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("pt", "BR")) }
+    var currentPaidAt by remember(ticket.id, ticket.paidAt) {
+        mutableLongStateOf(ticket.paidAt ?: System.currentTimeMillis())
+    }
+    val effectiveReceiptTicket = remember(ticket, currentPaidAt) {
+        ticket.copy(paidAt = currentPaidAt)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -754,7 +896,7 @@ fun ReceiptShareDialog(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(10.dp),
+                            .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
@@ -802,9 +944,22 @@ fun ReceiptShareDialog(
                     }
                 }
 
+                if (onUpdatePaidDate != null) {
+                    PaymentDateEditCard(
+                        paidAtMillis = currentPaidAt,
+                        onClick = {
+                            openPaymentDatePicker(context, currentPaidAt) { picked ->
+                                currentPaidAt = picked
+                                onUpdatePaidDate(picked)
+                            }
+                        },
+                        testTag = "button_edit_receipt_ticket_paid_date"
+                    )
+                }
+
                 Button(
                     onClick = {
-                        ExportHelper.shareReceiptWhatsAppText(context, ticket, companyProfile)
+                        ExportHelper.shareReceiptWhatsAppText(context, effectiveReceiptTicket, companyProfile)
                         onDismiss()
                     },
                     modifier = Modifier
@@ -821,7 +976,7 @@ fun ReceiptShareDialog(
 
                 Button(
                     onClick = {
-                        ExportHelper.shareReceiptPdf(context, ticket, companyProfile, client)
+                        ExportHelper.shareReceiptPdf(context, effectiveReceiptTicket, companyProfile, client)
                         onDismiss()
                     },
                     modifier = Modifier
@@ -838,7 +993,7 @@ fun ReceiptShareDialog(
 
                 OutlinedButton(
                     onClick = {
-                        ExportHelper.copyReceiptTextToClipboard(context, ticket, companyProfile)
+                        ExportHelper.copyReceiptTextToClipboard(context, effectiveReceiptTicket, companyProfile)
                         Toast.makeText(context, "Recibo copiado com mensagem de agradecimento!", Toast.LENGTH_SHORT).show()
                         onDismiss()
                     },

@@ -64,6 +64,7 @@ fun SalesSection(
     var editingSale by remember { mutableStateOf<Sale?>(null) }
     var showEditDialog by remember { mutableStateOf(false) }
     var detailSaleId by remember { mutableStateOf<Long?>(null) }
+    var emailConfirmSale by remember { mutableStateOf<Sale?>(null) }
 
     LaunchedEffect(externalOpenSaleId, sales) {
         if (externalOpenSaleId != null && sales.any { it.id == externalOpenSaleId }) {
@@ -369,11 +370,27 @@ fun SalesSection(
                 }
             } else {
                 items(filteredSales, key = { it.id }) { sale ->
+                    val matchedClient = clients.firstOrNull { c ->
+                        (sale.clientId > 0L && c.id == sale.clientId) ||
+                            (sale.clientName.isNotBlank() && c.name.equals(sale.clientName.trim(), ignoreCase = true))
+                    }
                     SaleListCard(
                         sale = sale,
                         currencyFormat = currencyFormat,
                         dateFmt = dateFmt,
-                        onClick = { detailSaleId = sale.id }
+                        onClick = { detailSaleId = sale.id },
+                        onSendWhatsApp = {
+                            ExportHelper.shareSaleWhatsAppText(context, sale, companyProfile)
+                        },
+                        onSendEmail = {
+                            emailConfirmSale = sale
+                        },
+                        onSendPdf = {
+                            val ok = ExportHelper.shareSalePdf(context, sale, companyProfile, matchedClient)
+                            if (!ok) {
+                                android.widget.Toast.makeText(context, "Não foi possível gerar o PDF da venda.", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     )
                 }
             }
@@ -412,6 +429,7 @@ fun SalesSection(
     if (activeDetailSale != null) {
         SaleDetailDialog(
             sale = activeDetailSale,
+            clients = clients,
             companyProfile = companyProfile,
             onDismiss = { detailSaleId = null },
             onEdit = {
@@ -419,6 +437,7 @@ fun SalesSection(
                 detailSaleId = null
                 showEditDialog = true
             },
+            onSaveSale = onSaveSale,
             onDelete = {
                 detailSaleId = null
                 onDeleteSale(activeDetailSale.id)
@@ -426,6 +445,50 @@ fun SalesSection(
             onToggleCashPaid = { paid -> onToggleCashPaid(activeDetailSale, paid) },
             onToggleDownPaymentPaid = { paid -> onToggleDownPaymentPaid(activeDetailSale, paid) },
             onToggleInstallmentPaid = { inst, paid -> onToggleInstallmentPaid(activeDetailSale, inst, paid) }
+        )
+    }
+
+    emailConfirmSale?.let { targetSale ->
+        val matchedClient = clients.firstOrNull { c ->
+            (targetSale.clientId > 0L && c.id == targetSale.clientId) ||
+                (targetSale.clientName.isNotBlank() && c.name.equals(targetSale.clientName.trim(), ignoreCase = true))
+        }
+        val initialEmails = remember(targetSale.id, targetSale.clientEmail, matchedClient?.email) {
+            val fromSale = ContractBillingHelper.parseEmailList(targetSale.clientEmail)
+            if (fromSale.isNotEmpty()) fromSale
+            else ContractBillingHelper.parseEmailList(matchedClient?.email.orEmpty())
+        }
+        EmailRecipientsConfirmDialog(
+            title = "Enviar Venda por E-mail",
+            subtitle = "${targetSale.saleNumber} • ${targetSale.clientName}",
+            initialEmails = initialEmails,
+            showAttachPdfToggle = true,
+            initialAttachPdf = true,
+            attachPdfToggleLabel = "Anexar PDF da Venda no e-mail",
+            showSaveToTargetCheckbox = true,
+            saveToTargetLabel = "Salvar e-mail(s) nesta venda",
+            onDismiss = { emailConfirmSale = null },
+            onConfirmSend = { emails, saveToSale, attachPdf ->
+                val updatedSale = if (saveToSale) {
+                    val saved = targetSale.copy(clientEmail = ContractBillingHelper.joinEmailList(emails))
+                    onSaveSale(saved)
+                    saved
+                } else {
+                    targetSale.copy(clientEmail = ContractBillingHelper.joinEmailList(emails))
+                }
+                val ok = ExportHelper.shareSaleEmail(
+                    context = context,
+                    sale = updatedSale,
+                    company = companyProfile,
+                    recipientEmailsOverride = emails,
+                    attachSalePdf = attachPdf,
+                    client = matchedClient
+                )
+                if (!ok) {
+                    android.widget.Toast.makeText(context, "Não foi possível abrir o aplicativo de e-mail.", android.widget.Toast.LENGTH_SHORT).show()
+                }
+                emailConfirmSale = null
+            }
         )
     }
 }
@@ -457,7 +520,10 @@ private fun SaleListCard(
     sale: Sale,
     currencyFormat: NumberFormat,
     dateFmt: SimpleDateFormat,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onSendWhatsApp: () -> Unit,
+    onSendEmail: () -> Unit,
+    onSendPdf: () -> Unit
 ) {
     val nextOpen = sale.nextOpenInstallment
     val hasOverdue = sale.paymentType == SalePaymentType.PARCELADO &&
@@ -586,6 +652,64 @@ private fun SaleListCard(
                             color = if (hasOverdue) Color(0xFFDC2626) else BelottoBlueDark
                         )
                     }
+                }
+            }
+
+            HorizontalDivider(color = Color(0xFFF1F5F9))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onSendWhatsApp,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("button_sale_card_whatsapp_${sale.id}")
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = Color(0xFF16A34A)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("WhatsApp", fontSize = 11.5.sp, color = Color(0xFF15803D))
+                }
+                OutlinedButton(
+                    onClick = onSendEmail,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("button_sale_card_email_${sale.id}")
+                ) {
+                    Icon(
+                        Icons.Default.Email,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = BelottoBluePrimary
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("E-mail", fontSize = 11.5.sp, color = BelottoBluePrimary)
+                }
+                OutlinedButton(
+                    onClick = onSendPdf,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("button_sale_card_pdf_${sale.id}")
+                ) {
+                    Icon(
+                        Icons.Default.Share,
+                        contentDescription = "Enviar PDF da venda",
+                        modifier = Modifier.size(14.dp),
+                        tint = Color(0xFF475569)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("PDF", fontSize = 11.5.sp, color = Color(0xFF334155))
                 }
             }
         }

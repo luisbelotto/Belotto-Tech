@@ -28,6 +28,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.*
+import com.example.ui.components.PaymentDateEditCard
+import com.example.ui.components.openPaymentDatePicker
 import com.example.ui.theme.BelottoBlueDark
 import com.example.ui.theme.BelottoBluePrimary
 import com.example.ui.theme.BelottoCyanLight
@@ -96,10 +98,12 @@ fun SaleEditDialog(
     var paymentType by remember { mutableStateOf(sale?.paymentType ?: SalePaymentType.A_VISTA) }
     var paymentMethod by remember { mutableStateOf(sale?.paymentMethod ?: SalePaymentMethod.PIX) }
     var isCashPaid by remember { mutableStateOf(sale?.isCashPaid ?: true) }
+    var cashPaidAt by remember { mutableLongStateOf(sale?.cashPaidAt ?: saleDate) }
     var downPaymentText by remember {
         mutableStateOf(if ((sale?.downPayment ?: 0.0) > 0.0) String.format(Locale.US, "%.2f", sale!!.downPayment) else "")
     }
     var downPaymentPaid by remember { mutableStateOf(sale?.downPaymentPaid ?: true) }
+    var downPaymentPaidAt by remember { mutableLongStateOf(sale?.downPaymentPaidAt ?: saleDate) }
     var installmentCount by remember { mutableIntStateOf((sale?.installmentCount ?: 2).coerceIn(2, 36)) }
     var firstDueDate by remember {
         mutableLongStateOf(
@@ -502,10 +506,27 @@ fun SaleEditDialog(
                                 }
                                 Switch(
                                     checked = isCashPaid,
-                                    onCheckedChange = { isCashPaid = it },
+                                    onCheckedChange = { checked ->
+                                        isCashPaid = checked
+                                        if (checked && cashPaidAt <= 0L) {
+                                            cashPaidAt = saleDate
+                                        }
+                                    },
                                     modifier = Modifier.testTag("switch_sale_cash_paid")
                                 )
                             }
+                        }
+                        if (isCashPaid) {
+                            PaymentDateEditCard(
+                                paidAtMillis = cashPaidAt,
+                                onClick = {
+                                    openPaymentDatePicker(context, cashPaidAt) { picked ->
+                                        cashPaidAt = picked
+                                    }
+                                },
+                                label = "Data do Recebimento (À Vista)",
+                                testTag = "button_edit_sale_cash_paid_date"
+                            )
                         }
                     } else {
                         // PARCELADO configuration
@@ -543,7 +564,27 @@ fun SaleEditDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text("Entrada já foi paga?", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                Switch(checked = downPaymentPaid, onCheckedChange = { downPaymentPaid = it })
+                                Switch(
+                                    checked = downPaymentPaid,
+                                    onCheckedChange = { checked ->
+                                        downPaymentPaid = checked
+                                        if (checked && downPaymentPaidAt <= 0L) {
+                                            downPaymentPaidAt = saleDate
+                                        }
+                                    }
+                                )
+                            }
+                            if (downPaymentPaid) {
+                                PaymentDateEditCard(
+                                    paidAtMillis = downPaymentPaidAt,
+                                    onClick = {
+                                        openPaymentDatePicker(context, downPaymentPaidAt) { picked ->
+                                            downPaymentPaidAt = picked
+                                        }
+                                    },
+                                    label = "Data do Pagamento da Entrada",
+                                    testTag = "button_edit_sale_down_paid_date"
+                                )
                             }
                         }
 
@@ -724,7 +765,7 @@ fun SaleEditDialog(
                                 downPayment = if (paymentType == SalePaymentType.PARCELADO) downPayment else 0.0,
                                 downPaymentPaid = if (paymentType == SalePaymentType.PARCELADO && downPayment > 0.009) downPaymentPaid else false,
                                 downPaymentPaidAt = if (paymentType == SalePaymentType.PARCELADO && downPayment > 0.009 && downPaymentPaid) {
-                                    sale?.downPaymentPaidAt ?: saleDate
+                                    downPaymentPaidAt
                                 } else null,
                                 installmentCount = if (paymentType == SalePaymentType.PARCELADO) installmentCount else 1,
                                 firstDueDate = firstDueDate,
@@ -735,7 +776,7 @@ fun SaleEditDialog(
                                 saleDate = saleDate,
                                 isCashPaid = if (paymentType == SalePaymentType.A_VISTA) isCashPaid else false,
                                 cashPaidAt = if (paymentType == SalePaymentType.A_VISTA && isCashPaid) {
-                                    sale?.cashPaidAt ?: saleDate
+                                    cashPaidAt
                                 } else null
                             )
                             onSave(finalSale)
@@ -795,9 +836,11 @@ fun SaleEditDialog(
 @Composable
 fun SaleDetailDialog(
     sale: Sale,
+    clients: List<Client> = emptyList(),
     companyProfile: CompanyProfile,
     onDismiss: () -> Unit,
     onEdit: () -> Unit,
+    onSaveSale: (Sale) -> Unit = {},
     onDelete: () -> Unit,
     onToggleCashPaid: (Boolean) -> Unit,
     onToggleDownPaymentPaid: (Boolean) -> Unit,
@@ -807,6 +850,15 @@ fun SaleDetailDialog(
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("pt", "BR")) }
     val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy", Locale("pt", "BR")) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showShareDialog by remember { mutableStateOf(false) }
+    var showEmailDialog by remember { mutableStateOf(false) }
+
+    val matchedClient = remember(sale.clientId, sale.clientName, clients) {
+        clients.firstOrNull { c ->
+            (sale.clientId > 0L && c.id == sale.clientId) ||
+                (sale.clientName.isNotBlank() && c.name.equals(sale.clientName.trim(), ignoreCase = true))
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -926,31 +978,48 @@ fun SaleDetailDialog(
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, if (sale.isCashPaid) Color(0xFFBBF7D0) else Color(0xFFFDE68A))
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (sale.isCashPaid) "Venda Quitada (${sale.paymentMethod.label})" else "Pagamento À Vista Pendente",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp
-                                    )
-                                    sale.cashPaidAt?.let {
-                                        Text("Recebido em ${dateFmt.format(Date(it))}", fontSize = 11.sp, color = Color(0xFF047857))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (sale.isCashPaid) "Venda Quitada (${sale.paymentMethod.label})" else "Pagamento À Vista Pendente",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp
+                                        )
+                                        sale.cashPaidAt?.let {
+                                            Text("Recebido em ${dateFmt.format(Date(it))}", fontSize = 11.sp, color = Color(0xFF047857))
+                                        }
+                                    }
+                                    Button(
+                                        onClick = { onToggleCashPaid(!sale.isCashPaid) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (sale.isCashPaid) Color(0xFF64748B) else Color(0xFF10B981)
+                                        ),
+                                        modifier = Modifier.testTag("button_toggle_cash_sale_paid")
+                                    ) {
+                                        Text(if (sale.isCashPaid) "Reabrir" else "Receber", fontSize = 12.sp)
                                     }
                                 }
-                                Button(
-                                    onClick = { onToggleCashPaid(!sale.isCashPaid) },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (sale.isCashPaid) Color(0xFF64748B) else Color(0xFF10B981)
-                                    ),
-                                    modifier = Modifier.testTag("button_toggle_cash_sale_paid")
-                                ) {
-                                    Text(if (sale.isCashPaid) "Reabrir" else "Receber", fontSize = 12.sp)
+                                if (sale.isCashPaid) {
+                                    PaymentDateEditCard(
+                                        paidAtMillis = sale.cashPaidAt ?: sale.saleDate,
+                                        onClick = {
+                                            openPaymentDatePicker(context, sale.cashPaidAt ?: sale.saleDate) { picked ->
+                                                onSaveSale(sale.copy(cashPaidAt = picked))
+                                            }
+                                        },
+                                        label = "Data do Recebimento",
+                                        testTag = "button_edit_detail_cash_paid_date"
+                                    )
                                 }
                             }
                         }
@@ -962,19 +1031,43 @@ fun SaleDetailDialog(
                                 ),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Column {
-                                        Text("Entrada", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                        Text(currencyFormat.format(sale.downPayment), fontSize = 12.sp, color = Color(0xFF334155))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column {
+                                            Text("Entrada", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            Text(currencyFormat.format(sale.downPayment), fontSize = 12.sp, color = Color(0xFF334155))
+                                            if (sale.downPaymentPaid) {
+                                                Text(
+                                                    text = "Paga em ${dateFmt.format(Date(sale.downPaymentPaidAt ?: sale.saleDate))}",
+                                                    fontSize = 11.sp,
+                                                    color = Color(0xFF047857)
+                                                )
+                                            }
+                                        }
+                                        OutlinedButton(onClick = { onToggleDownPaymentPaid(!sale.downPaymentPaid) }) {
+                                            Text(if (sale.downPaymentPaid) "Paga ✓" else "Marcar Paga", fontSize = 12.sp)
+                                        }
                                     }
-                                    OutlinedButton(onClick = { onToggleDownPaymentPaid(!sale.downPaymentPaid) }) {
-                                        Text(if (sale.downPaymentPaid) "Paga ✓" else "Marcar Paga", fontSize = 12.sp)
+                                    if (sale.downPaymentPaid) {
+                                        PaymentDateEditCard(
+                                            paidAtMillis = sale.downPaymentPaidAt ?: sale.saleDate,
+                                            onClick = {
+                                                openPaymentDatePicker(context, sale.downPaymentPaidAt ?: sale.saleDate) { picked ->
+                                                    onSaveSale(sale.copy(downPaymentPaidAt = picked))
+                                                }
+                                            },
+                                            label = "Data do Pagamento da Entrada",
+                                            testTag = "button_edit_detail_down_paid_date"
+                                        )
                                     }
                                 }
                             }
@@ -1070,11 +1163,27 @@ fun SaleDetailDialog(
                                             ),
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                             modifier = Modifier
-                                                .heightIn(min = 40.dp)
+                                                .heightIn(min = 48.dp)
                                                 .testTag("button_toggle_installment_${inst.number}")
                                         ) {
                                             Text(if (inst.isPaid) "Estornar" else "Dar Baixa", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                         }
+                                    }
+
+                                    if (inst.isPaid) {
+                                        PaymentDateEditCard(
+                                            paidAtMillis = inst.paidAt ?: inst.dueDate,
+                                            onClick = {
+                                                openPaymentDatePicker(context, inst.paidAt ?: inst.dueDate) { picked ->
+                                                    val updatedInstallments = sale.installments.map { item ->
+                                                        if (item.id == inst.id) item.copy(paidAt = picked) else item
+                                                    }
+                                                    onSaveSale(sale.copy(installments = updatedInstallments))
+                                                }
+                                            },
+                                            label = "Data do Pagamento (Parcela ${inst.number})",
+                                            testTag = "button_edit_installment_paid_date_${inst.number}"
+                                        )
                                     }
 
                                     if (!inst.isPaid) {
@@ -1118,6 +1227,91 @@ fun SaleDetailDialog(
                     if (sale.notes.isNotBlank()) {
                         Text("Observações: ${sale.notes}", fontSize = 12.sp, color = Color(0xFF475569))
                     }
+
+                    // Send Sale to Client Card (WhatsApp Text, E-mail, PDF)
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFFF0F9FF)),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Color(0xFFBAE6FD))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Enviar Comprovante da Venda",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = BelottoBlueDark
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = { ExportHelper.shareSaleWhatsAppText(context, sale, companyProfile) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("button_sale_detail_whatsapp")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("WhatsApp", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Button(
+                                    onClick = { showEmailDialog = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = BelottoBluePrimary),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("button_sale_detail_email")
+                                ) {
+                                    Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("E-mail", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val ok = ExportHelper.shareSalePdf(context, sale, companyProfile, matchedClient)
+                                        if (!ok) {
+                                            Toast.makeText(context, "Não foi possível gerar o PDF da venda.", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("button_sale_detail_pdf")
+                                ) {
+                                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Enviar PDF", fontSize = 11.5.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        ExportHelper.copySaleTextToClipboard(context, sale, companyProfile)
+                                        Toast.makeText(context, "Texto da venda copiado!", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("button_sale_detail_copy")
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Copiar Texto", fontSize = 11.5.sp)
+                                }
+                            }
+                        }
+                    }
                 }
 
                 HorizontalDivider(color = Color(0xFFE2E8F0))
@@ -1145,19 +1339,143 @@ fun SaleDetailDialog(
                         Text("Editar", fontSize = 12.sp)
                     }
                     Button(
-                        onClick = { ExportHelper.shareSaleWhatsAppText(context, sale, companyProfile) },
+                        onClick = { showShareDialog = true },
                         colors = ButtonDefaults.buttonColors(containerColor = BelottoBluePrimary),
                         modifier = Modifier
                             .weight(1.3f)
                             .heightIn(min = 48.dp)
+                            .testTag("button_sale_detail_share_menu")
                     ) {
                         Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Compartilhar", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Enviar", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
+    }
+
+    if (showShareDialog) {
+        AlertDialog(
+            onDismissRequest = { showShareDialog = false },
+            title = {
+                Text("Enviar Venda ${sale.saleNumber}", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Escolha como deseja enviar o comprovante da venda ao cliente:",
+                        fontSize = 13.sp,
+                        color = Color(0xFF64748B)
+                    )
+                    Button(
+                        onClick = {
+                            ExportHelper.shareSaleWhatsAppText(context, sale, companyProfile)
+                            showShareDialog = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("dialog_button_sale_whatsapp_text")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Enviar Texto via WhatsApp", fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = {
+                            showShareDialog = false
+                            showEmailDialog = true
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = BelottoBluePrimary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("dialog_button_sale_email")
+                    ) {
+                        Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Enviar por E-mail", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val ok = ExportHelper.shareSalePdf(context, sale, companyProfile, matchedClient)
+                            if (!ok) {
+                                Toast.makeText(context, "Não foi possível gerar o PDF da venda.", Toast.LENGTH_SHORT).show()
+                            }
+                            showShareDialog = false
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("dialog_button_sale_pdf")
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Enviar Venda em PDF", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            ExportHelper.copySaleTextToClipboard(context, sale, companyProfile)
+                            Toast.makeText(context, "Texto da venda copiado!", Toast.LENGTH_SHORT).show()
+                            showShareDialog = false
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Copiar Texto da Venda")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showShareDialog = false }) { Text("Fechar") }
+            }
+        )
+    }
+
+    if (showEmailDialog) {
+        val registeredEmails = remember(sale.id, sale.clientEmail, matchedClient?.email) {
+            val fromSale = ContractBillingHelper.parseEmailList(sale.clientEmail)
+            if (fromSale.isNotEmpty()) fromSale
+            else ContractBillingHelper.parseEmailList(matchedClient?.email.orEmpty())
+        }
+        EmailRecipientsConfirmDialog(
+            title = "Enviar Venda por E-mail",
+            subtitle = "${sale.saleNumber} • ${sale.clientName}",
+            initialEmails = registeredEmails,
+            showAttachPdfToggle = true,
+            initialAttachPdf = true,
+            attachPdfToggleLabel = "Anexar PDF da Venda no e-mail",
+            showSaveToTargetCheckbox = true,
+            saveToTargetLabel = "Salvar e-mail(s) nesta venda",
+            onDismiss = { showEmailDialog = false },
+            onConfirmSend = { emails, saveToSale, attachPdf ->
+                val updatedSale = if (saveToSale) {
+                    val saved = sale.copy(clientEmail = ContractBillingHelper.joinEmailList(emails))
+                    onSaveSale(saved)
+                    saved
+                } else {
+                    sale.copy(clientEmail = ContractBillingHelper.joinEmailList(emails))
+                }
+                val ok = ExportHelper.shareSaleEmail(
+                    context = context,
+                    sale = updatedSale,
+                    company = companyProfile,
+                    recipientEmailsOverride = emails,
+                    attachSalePdf = attachPdf,
+                    client = matchedClient
+                )
+                if (!ok) {
+                    Toast.makeText(context, "Não foi possível abrir o aplicativo de e-mail.", Toast.LENGTH_SHORT).show()
+                }
+                showEmailDialog = false
+            }
+        )
     }
 
     if (showDeleteConfirm) {

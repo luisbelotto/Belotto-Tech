@@ -54,7 +54,48 @@ object ExportHelper {
     private val dateFormat = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("pt", "BR"))
     private val shortDateFormat = SimpleDateFormat("dd/MM/yyyy", Locale("pt", "BR"))
 
+    const val DEFAULT_COMPANY_WEBSITE = "www.belottoinfo.com.br"
+
+    fun resolveCompanyWebsite(company: CompanyProfile): String {
+        val cleaned = company.website
+            .trim()
+            .replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+            .trim()
+        return cleaned.ifBlank { DEFAULT_COMPANY_WEBSITE }
+    }
+
+    internal fun buildReceiptIssuedByLine(company: CompanyProfile): String {
+        val tech = company.technicianName.trim().ifBlank { "Luis Belotto" }
+        val email = company.email.trim()
+        return if (email.isNotBlank()) {
+            "Recibo emitido por $tech • $email"
+        } else {
+            "Recibo emitido por $tech"
+        }
+    }
+
     fun formatMoney(amount: Double): String = currencyFormat.format(amount)
+
+    private fun buildSalePdfAttachments(
+        context: Context,
+        attachedSales: List<Sale>,
+        clients: List<Client>,
+        fallbackClient: Client?,
+        company: CompanyProfile
+    ): List<Pair<File, String>> {
+        if (attachedSales.isEmpty()) return emptyList()
+        return attachedSales
+            .distinctBy { it.id }
+            .mapNotNull { sale ->
+                val resolvedClient = clients.firstOrNull { c ->
+                    (sale.clientId > 0L && c.id == sale.clientId) ||
+                        (sale.clientName.isNotBlank() && c.name.equals(sale.clientName.trim(), ignoreCase = true))
+                } ?: fallbackClient
+                SaleExportHelper.generateSalePdf(context, sale, resolvedClient, company)?.let { pdf ->
+                    pdf to "application/pdf"
+                }
+            }
+    }
 
     private fun formatQuoteQty(qty: Double): String = if (qty % 1.0 == 0.0) {
         qty.toInt().toString()
@@ -100,6 +141,13 @@ object ExportHelper {
         } catch (_: Exception) {
             null
         }
+    }
+
+    fun resolveAppliedSolutionText(ticket: Ticket): String {
+        return listOfNotNull(
+            ticket.technicianNotes.trim().takeIf { it.isNotBlank() },
+            ticket.solutionNotes.trim().takeIf { it.isNotBlank() && it != ticket.technicianNotes.trim() }
+        ).joinToString("\n")
     }
 
     fun hasClientLogo(client: Client?): Boolean {
@@ -242,10 +290,13 @@ object ExportHelper {
             }
 
             fun startNewInvoicePage(withTableHeader: Boolean = false) {
+                val siteStr = resolveCompanyWebsite(company)
                 paint.color = Color.rgb(148, 163, 184)
                 paint.textSize = 8f
                 paint.typeface = Typeface.DEFAULT
                 canvas.drawText("Fatura ${ticket.ticketNumber} • Página $pageNumber", marginX, pageHeight - 28f, paint)
+                paint.color = Color.rgb(2, 132, 199)
+                canvas.drawText(siteStr, marginX + contentWidth - paint.measureText(siteStr), pageHeight - 28f, paint)
                 document.finishPage(page)
 
                 pageNumber++
@@ -477,7 +528,7 @@ object ExportHelper {
 
             // 6. PIX & Payment Details Box
             paint.color = Color.rgb(248, 250, 252)
-            canvas.drawRoundRect(marginX, currentY, marginX + contentWidth, currentY + 68f, 8f, 8f, paint)
+            canvas.drawRoundRect(marginX, currentY, marginX + contentWidth, currentY + 56f, 8f, 8f, paint)
 
             paint.color = Color.rgb(15, 23, 42)
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -489,34 +540,73 @@ object ExportHelper {
             paint.color = Color.rgb(51, 65, 85)
             canvas.drawText("Chave PIX (${company.pixKeyType}): ${company.pixKey}", marginX + 14f, currentY + 34f, paint)
             canvas.drawText("Favorecido: ${company.companyName} | Banco: ${company.bankInfo}", marginX + 14f, currentY + 48f, paint)
-            canvas.drawText("Envie o comprovante para: ${company.phone} ou ${company.email}", marginX + 14f, currentY + 60f, paint)
 
-            currentY += 86f
+            currentY += 74f
 
-            // 7. Solução Aplicada (if any)
-            if (ticket.technicianNotes.isNotBlank() || ticket.solutionNotes.isNotBlank()) {
+            // 7. Solução Aplicada (if any) - full wrapped text with automatic page continuation
+            val appliedSolution = resolveAppliedSolutionText(ticket)
+            if (appliedSolution.isNotBlank()) {
+                if (currentY + 40f > pageHeight - 56f) {
+                    startNewInvoicePage(withTableHeader = false)
+                }
                 paint.color = Color.rgb(15, 23, 42)
                 paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                paint.textSize = 9f
+                paint.textSize = 9.5f
                 canvas.drawText("SOLUÇÃO APLICADA:", marginX, currentY, paint)
-
                 currentY += 12f
-                paint.typeface = Typeface.DEFAULT
-                paint.color = Color.rgb(71, 85, 105)
-                val notes = listOfNotNull(
-                    ticket.technicianNotes.takeIf { it.isNotBlank() },
-                    ticket.solutionNotes.takeIf { it.isNotBlank() && it != ticket.technicianNotes }
-                ).joinToString(" | ")
-                canvas.drawText(notes.take(120), marginX, currentY, paint)
-                currentY += 24f
+
+                val notesPaint = TextPaint(paint).apply {
+                    typeface = Typeface.DEFAULT
+                    textSize = 9f
+                    color = Color.rgb(51, 65, 85)
+                    isAntiAlias = true
+                    isSubpixelText = true
+                    isLinearText = true
+                    letterSpacing = 0f
+                }
+                val notesLayout = StaticLayout.Builder.obtain(
+                    appliedSolution,
+                    0,
+                    appliedSolution.length,
+                    notesPaint,
+                    contentWidth.toInt()
+                )
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setLineSpacing(1.5f, 1.15f)
+                    .setIncludePad(false)
+                    .build()
+
+                for (lineIdx in 0 until notesLayout.lineCount) {
+                    val lineTop = notesLayout.getLineTop(lineIdx)
+                    val lineBottom = notesLayout.getLineBottom(lineIdx)
+                    val lineHeight = (lineBottom - lineTop).toFloat().coerceAtLeast(11f)
+                    if (currentY + lineHeight > pageHeight - 56f) {
+                        startNewInvoicePage(withTableHeader = false)
+                        paint.color = Color.rgb(15, 23, 42)
+                        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                        paint.textSize = 9.5f
+                        canvas.drawText("SOLUÇÃO APLICADA (Continuação):", marginX, currentY, paint)
+                        currentY += 14f
+                    }
+                    val startOff = notesLayout.getLineStart(lineIdx)
+                    val endOff = notesLayout.getLineEnd(lineIdx)
+                    val lineText = appliedSolution.substring(startOff, endOff).trimEnd('\n', '\r')
+                    val baselineOffset = (notesLayout.getLineBaseline(lineIdx) - lineTop).toFloat()
+                    canvas.drawText(lineText, marginX, currentY + baselineOffset, notesPaint)
+                    currentY += lineHeight
+                }
+                currentY += 12f
             }
 
             // 8. Footer & Warranty Terms
+            val siteUrl = resolveCompanyWebsite(company)
             paint.color = Color.rgb(148, 163, 184)
             paint.textSize = 8f
             paint.typeface = Typeface.DEFAULT
-            canvas.drawText(company.invoiceNotes, marginX, pageHeight - 40f, paint)
-            canvas.drawText("Documento gerado eletronicamente por Belotto Tech em ${dateFormat.format(Date())}", marginX, pageHeight - 28f, paint)
+            canvas.drawText(company.invoiceNotes, marginX, pageHeight - 42f, paint)
+            canvas.drawText("Documento gerado eletronicamente por Belotto Tech em ${dateFormat.format(Date())}", marginX, pageHeight - 30f, paint)
+            paint.color = Color.rgb(2, 132, 199)
+            canvas.drawText(siteUrl, marginX, pageHeight - 17f, paint)
 
             document.finishPage(page)
 
@@ -680,11 +770,13 @@ object ExportHelper {
                 paint.color = Color.rgb(148, 163, 184)
                 paint.textSize = 8f
                 paint.typeface = Typeface.DEFAULT
-                c.drawLine(marginX, pageHeight - 32f, marginX + contentWidth, pageHeight - 32f, paint)
-                c.drawText("Belotto Informática • Relatório de Produtividade • $periodLabel", marginX, pageHeight - 20f, paint)
+                c.drawLine(marginX, pageHeight - 36f, marginX + contentWidth, pageHeight - 36f, paint)
+                c.drawText("Belotto Informática • Relatório de Produtividade • $periodLabel", marginX, pageHeight - 24f, paint)
                 val pStr = "Página $pNum"
                 val pWidth = paint.measureText(pStr)
-                c.drawText(pStr, marginX + contentWidth - pWidth, pageHeight - 20f, paint)
+                c.drawText(pStr, marginX + contentWidth - pWidth, pageHeight - 24f, paint)
+                paint.color = Color.rgb(2, 132, 199)
+                c.drawText(resolveCompanyWebsite(company), marginX, pageHeight - 12f, paint)
             }
 
             fun drawTableHeader(c: Canvas, y: Float) {
@@ -1053,11 +1145,13 @@ object ExportHelper {
                 paint.color = Color.rgb(148, 163, 184)
                 paint.textSize = 8f
                 paint.typeface = Typeface.DEFAULT
-                c.drawLine(marginX, pageHeight - 32f, marginX + contentWidth, pageHeight - 32f, paint)
-                c.drawText("Belotto Informática • Relatório de Atendimentos • Cliente: ${client.name}", marginX, pageHeight - 20f, paint)
+                c.drawLine(marginX, pageHeight - 36f, marginX + contentWidth, pageHeight - 36f, paint)
+                c.drawText("Belotto Informática • Relatório de Atendimentos • Cliente: ${client.name}", marginX, pageHeight - 24f, paint)
                 val pStr = "Página $pNum"
                 val pWidth = paint.measureText(pStr)
-                c.drawText(pStr, marginX + contentWidth - pWidth, pageHeight - 20f, paint)
+                c.drawText(pStr, marginX + contentWidth - pWidth, pageHeight - 24f, paint)
+                paint.color = Color.rgb(2, 132, 199)
+                c.drawText(resolveCompanyWebsite(company), marginX, pageHeight - 12f, paint)
             }
 
             fun drawTableHeader(c: Canvas, y: Float) {
@@ -1469,12 +1563,9 @@ object ExportHelper {
 
         sb.append("\n*VALOR TOTAL: ${formatMoney(ticket.totalAmount)}*\n")
 
-        val solution = listOfNotNull(
-            ticket.technicianNotes.takeIf { it.isNotBlank() },
-            ticket.solutionNotes.takeIf { it.isNotBlank() && it != ticket.technicianNotes }
-        ).joinToString(" | ")
+        val solution = resolveAppliedSolutionText(ticket)
         if (solution.isNotBlank()) {
-            sb.append("\n*Solução Aplicada:* $solution\n")
+            sb.append("\n*Solução Aplicada:*\n$solution\n")
         }
 
         if (company.pixKey.isNotBlank()) {
@@ -1511,9 +1602,17 @@ object ExportHelper {
         clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Fatura ${ticket.ticketNumber}", text))
     }
 
-    fun shareInvoiceWhatsAppText(context: Context, ticket: Ticket, company: CompanyProfile) {
+    fun shareInvoiceWhatsAppText(
+        context: Context,
+        ticket: Ticket,
+        company: CompanyProfile,
+        attachedSales: List<Sale> = emptyList(),
+        clients: List<Client> = emptyList(),
+        client: Client? = null
+    ) {
         val text = buildInvoiceWhatsAppText(ticket, company)
-        val attachedFiles = AttachmentHelper.resolveExistingAttachmentFiles(ticket.fiscalNoteAttachments)
+        val attachedFiles = AttachmentHelper.resolveExistingAttachmentFiles(ticket.fiscalNoteAttachments) +
+            buildSalePdfAttachments(context, attachedSales, clients, client, company)
         if (attachedFiles.isNotEmpty()) {
             val intentWithFiles = AttachmentHelper.buildFilesShareIntent(
                 context = context,
@@ -1522,7 +1621,15 @@ object ExportHelper {
                 bodyText = text
             )
             if (intentWithFiles != null) {
-                context.startActivity(Intent.createChooser(intentWithFiles, "Enviar Fatura + Nota Fiscal via WhatsApp"))
+                val chooserTitle = when {
+                    ticket.fiscalNoteAttachments.isNotEmpty() && attachedSales.isNotEmpty() ->
+                        "Enviar Fatura + Nota Fiscal + PDF da Venda via WhatsApp"
+                    attachedSales.isNotEmpty() ->
+                        "Enviar Fatura + PDF da Venda via WhatsApp"
+                    else ->
+                        "Enviar Fatura + Nota Fiscal via WhatsApp"
+                }
+                context.startActivity(Intent.createChooser(intentWithFiles, chooserTitle))
                 return
             }
         }
@@ -1538,23 +1645,32 @@ object ExportHelper {
         context: Context,
         ticket: Ticket,
         company: CompanyProfile,
-        client: Client? = null
+        client: Client? = null,
+        attachedSales: List<Sale> = emptyList(),
+        clients: List<Client> = emptyList()
     ) {
         val pdf = generateInvoicePdf(context, ticket, client, company) ?: return
-        val attachedFiles = AttachmentHelper.resolveExistingAttachmentFiles(ticket.fiscalNoteAttachments)
+        val fiscalFiles = AttachmentHelper.resolveExistingAttachmentFiles(ticket.fiscalNoteAttachments)
+        val salePdfFiles = buildSalePdfAttachments(context, attachedSales, clients, client, company)
+        val attachedFiles = fiscalFiles + salePdfFiles
         if (attachedFiles.isEmpty()) {
             shareFile(context, pdf, "application/pdf", "Compartilhar Fatura ${ticket.ticketNumber}")
             return
         }
         val allFiles = listOf(pdf to "application/pdf") + attachedFiles
+        val extraParts = buildList {
+            if (fiscalFiles.isNotEmpty()) add("Nota Fiscal")
+            if (salePdfFiles.isNotEmpty()) add("PDF da(s) Venda(s)")
+        }
+        val extraSummary = extraParts.joinToString(" e ")
         val multiIntent = AttachmentHelper.buildFilesShareIntent(
             context = context,
             filesWithMime = allFiles,
             subject = buildTicketInvoiceEmailSubject(ticket, company),
-            bodyText = "Segue em anexo a Fatura ${ticket.ticketNumber} (${ticket.title}) acompanhada da Nota Fiscal."
+            bodyText = "Segue em anexo a Fatura ${ticket.ticketNumber} (${ticket.title}) acompanhada de $extraSummary."
         )
         if (multiIntent != null) {
-            context.startActivity(Intent.createChooser(multiIntent, "Compartilhar Fatura + Nota Fiscal"))
+            context.startActivity(Intent.createChooser(multiIntent, "Compartilhar Fatura + ${extraParts.joinToString(" + ")}"))
         }
     }
 
@@ -1567,18 +1683,23 @@ object ExportHelper {
         ticket: Ticket,
         company: CompanyProfile,
         includePdfInvoice: Boolean,
-        attachmentNames: List<String> = ticket.fiscalNoteAttachments.map { it.displayName }
+        attachmentNames: List<String> = ticket.fiscalNoteAttachments.map { it.displayName },
+        attachedSaleNumbers: List<String> = emptyList()
     ): String {
         val compName = company.companyName.ifBlank { "Belotto Informática" }
         val techName = company.technicianName.ifBlank { "Luis Belotto" }
         val sb = StringBuilder()
 
         sb.append("Olá, ${ticket.clientName}!\n\n")
+        val extras = buildList {
+            if (attachmentNames.isNotEmpty()) add("Nota Fiscal (${attachmentNames.joinToString(", ")})")
+            if (attachedSaleNumbers.isNotEmpty()) add("PDF da(s) venda(s) (${attachedSaleNumbers.joinToString(", ")})")
+        }
         when {
-            includePdfInvoice && attachmentNames.isNotEmpty() ->
-                sb.append("Segue em anexo a fatura de serviços (${ticket.ticketNumber}) acompanhada da Nota Fiscal (${attachmentNames.joinToString(", ")}).\n\n")
-            attachmentNames.isNotEmpty() ->
-                sb.append("Segue em anexo a Nota Fiscal (${attachmentNames.joinToString(", ")}) referente à fatura de serviços ${ticket.ticketNumber}.\n\n")
+            includePdfInvoice && extras.isNotEmpty() ->
+                sb.append("Segue em anexo a fatura de serviços (${ticket.ticketNumber}) acompanhada de ${extras.joinToString(" e ")}.\n\n")
+            extras.isNotEmpty() ->
+                sb.append("Segue em anexo ${extras.joinToString(" e ")} referente à fatura de serviços ${ticket.ticketNumber}.\n\n")
             includePdfInvoice ->
                 sb.append("Segue em anexo o PDF da fatura de serviços ${ticket.ticketNumber}.\n\n")
             else ->
@@ -1594,6 +1715,11 @@ object ExportHelper {
         sb.append("- Status: ${if (ticket.isPaid) "PAGO" else "PAGAMENTO PENDENTE"}\n")
         sb.append("- Valor Total: ${formatMoney(ticket.totalAmount)}\n\n")
 
+        val appliedSolution = resolveAppliedSolutionText(ticket)
+        if (appliedSolution.isNotBlank()) {
+            sb.append("Solução Aplicada:\n$appliedSolution\n\n")
+        }
+
         if (!ticket.isPaid && company.pixKey.isNotBlank()) {
             sb.append("Dados para Pagamento (PIX):\n")
             sb.append("- Chave (${company.pixKeyType}): ${company.pixKey}\n")
@@ -1607,7 +1733,8 @@ object ExportHelper {
         sb.append("Atenciosamente,\n")
         sb.append("$techName • $compName\n")
         if (company.phone.isNotBlank()) sb.append("Telefone/WhatsApp: ${company.phone}\n")
-        if (company.email.isNotBlank()) sb.append("E-mail: ${company.email}")
+        if (company.email.isNotBlank()) sb.append("E-mail: ${company.email}\n")
+        sb.append(resolveCompanyWebsite(company))
         return sb.toString().trimEnd()
     }
 
@@ -1617,7 +1744,9 @@ object ExportHelper {
         company: CompanyProfile,
         recipientEmailsOverride: List<String>? = null,
         attachInvoicePdf: Boolean = true,
-        client: Client? = null
+        client: Client? = null,
+        attachedSales: List<Sale> = emptyList(),
+        clients: List<Client> = emptyList()
     ): Boolean {
         val recipients = ContractBillingHelper.parseEmailList(
             recipientEmailsOverride?.joinToString(",") ?: ticket.clientEmail
@@ -1632,13 +1761,16 @@ object ExportHelper {
         }
         val fiscalAttachments = AttachmentHelper.resolveExistingAttachmentFiles(ticket.fiscalNoteAttachments)
         filesWithMime.addAll(fiscalAttachments)
+        val salePdfAttachments = buildSalePdfAttachments(context, attachedSales, clients, client, company)
+        filesWithMime.addAll(salePdfAttachments)
 
         val subject = buildTicketInvoiceEmailSubject(ticket, company)
         val body = buildTicketInvoiceEmailBody(
             ticket = ticket,
             company = company,
             includePdfInvoice = pdfIncluded,
-            attachmentNames = ticket.fiscalNoteAttachments.map { it.displayName }
+            attachmentNames = ticket.fiscalNoteAttachments.map { it.displayName },
+            attachedSaleNumbers = if (salePdfAttachments.isNotEmpty()) attachedSales.distinctBy { it.id }.map { it.saleNumber } else emptyList()
         )
 
         val fileIntent = AttachmentHelper.buildFilesShareIntent(
@@ -1682,7 +1814,7 @@ object ExportHelper {
         sb.append("_Soluções em TI & Suporte_\n")
         sb.append("✅ *RECIBO DE PAGAMENTO CONFIRMADO*\n")
         sb.append("*Referente à OS:* ${ticket.ticketNumber}\n")
-        sb.append("*Data do Pagamento:* ${dateFormat.format(Date())}\n")
+        sb.append("*Data do Pagamento:* ${shortDateFormat.format(Date(ticket.paidAt ?: System.currentTimeMillis()))}\n")
         sb.append("*Status:* PAGO\n")
         sb.append("────────────────────────────\n")
         sb.append("*Recebemos de:* ${ticket.clientName}\n")
@@ -1790,10 +1922,13 @@ object ExportHelper {
             }
 
             fun startNewReceiptPage(withTableHeader: Boolean = false) {
+                val siteStr = resolveCompanyWebsite(company)
                 paint.color = Color.rgb(148, 163, 184)
                 paint.textSize = 8f
                 paint.typeface = Typeface.DEFAULT
                 canvas.drawText("Recibo ${ticket.ticketNumber} • Página $pageNumber", marginX, pageHeight - 28f, paint)
+                paint.color = Color.rgb(2, 132, 199)
+                canvas.drawText(siteStr, marginX + contentWidth - paint.measureText(siteStr), pageHeight - 28f, paint)
                 document.finishPage(page)
 
                 pageNumber++
@@ -1863,7 +1998,7 @@ object ExportHelper {
             paint.color = Color.rgb(6, 95, 70)
             paint.typeface = Typeface.DEFAULT
             paint.textSize = 9f
-            canvas.drawText("Data do Pagamento: ${dateFormat.format(Date())} | Situação: PAGO / QUITADO", marginX + 14f, currentY + 39f, paint)
+            canvas.drawText("Data do Pagamento: ${dateFormat.format(Date(ticket.paidAt ?: System.currentTimeMillis()))} | Situação: PAGO / QUITADO", marginX + 14f, currentY + 39f, paint)
 
             currentY += 68f
 
@@ -2034,11 +2169,14 @@ object ExportHelper {
             )
 
             // 7. Footer
+            val siteUrl = resolveCompanyWebsite(company)
             paint.color = Color.rgb(148, 163, 184)
             paint.textSize = 8f
             paint.typeface = Typeface.DEFAULT
-            canvas.drawText("Recibo emitido por ${company.technicianName} (${company.phone}) • ${company.email}", marginX, pageHeight - 40f, paint)
-            canvas.drawText("Documento gerado eletronicamente por Belotto Tech em ${dateFormat.format(Date())}", marginX, pageHeight - 28f, paint)
+            canvas.drawText(buildReceiptIssuedByLine(company), marginX, pageHeight - 42f, paint)
+            canvas.drawText("Documento gerado eletronicamente por Belotto Tech em ${dateFormat.format(Date())}", marginX, pageHeight - 30f, paint)
+            paint.color = Color.rgb(2, 132, 199)
+            canvas.drawText(siteUrl, marginX, pageHeight - 17f, paint)
 
             document.finishPage(page)
 
@@ -2399,10 +2537,13 @@ object ExportHelper {
             if (ticket.photos.isNotEmpty()) {
                 currentY += 12f
                 if (currentY > pageHeight - 160f) {
+                    val ratSiteStr = resolveCompanyWebsite(company)
                     paint.color = Color.rgb(148, 163, 184)
                     paint.textSize = 8f
                     paint.typeface = Typeface.DEFAULT
                     canvas.drawText("RAT ${ticket.ticketNumber} • Página $pageNumber", marginX, pageHeight - 24f, paint)
+                    paint.color = Color.rgb(2, 132, 199)
+                    canvas.drawText(ratSiteStr, marginX + contentWidth - paint.measureText(ratSiteStr), pageHeight - 24f, paint)
                     document.finishPage(page)
 
                     pageNumber++
@@ -2438,10 +2579,13 @@ object ExportHelper {
                 val photos = ticket.photos
                 while (photoIdx < photos.size) {
                     if (currentY + totalRowHeight > pageHeight - 95f) {
+                        val ratSiteStr = resolveCompanyWebsite(company)
                         paint.color = Color.rgb(148, 163, 184)
                         paint.textSize = 8f
                         paint.typeface = Typeface.DEFAULT
                         canvas.drawText("RAT ${ticket.ticketNumber} • Página $pageNumber", marginX, pageHeight - 24f, paint)
+                        paint.color = Color.rgb(2, 132, 199)
+                        canvas.drawText(ratSiteStr, marginX + contentWidth - paint.measureText(ratSiteStr), pageHeight - 24f, paint)
                         document.finishPage(page)
 
                         pageNumber++
@@ -2523,10 +2667,13 @@ object ExportHelper {
 
             // 8. Signatures Area (Break page if not enough room)
             if (pageHeight - currentY < 105f) {
+                val ratSiteStr = resolveCompanyWebsite(company)
                 paint.color = Color.rgb(148, 163, 184)
                 paint.textSize = 8f
                 paint.typeface = Typeface.DEFAULT
                 canvas.drawText("RAT ${ticket.ticketNumber} • Página $pageNumber", marginX, pageHeight - 24f, paint)
+                paint.color = Color.rgb(2, 132, 199)
+                canvas.drawText(ratSiteStr, marginX + contentWidth - paint.measureText(ratSiteStr), pageHeight - 24f, paint)
                 document.finishPage(page)
 
                 pageNumber++
@@ -2563,10 +2710,13 @@ object ExportHelper {
             canvas.drawText("Cliente / Responsável do Local", marginX + 300f, signatureY + 14f, paint)
 
             // Footer
+            val siteUrl = resolveCompanyWebsite(company)
             paint.color = Color.rgb(148, 163, 184)
             paint.textSize = 8f
-            canvas.drawText("Documento de comprovação de atendimento técnico sem valor fiscal ou de cobrança.", marginX, pageHeight - 34f, paint)
-            canvas.drawText("Agradecemos a confiança! • Emitido eletronicamente em ${dateFormat.format(Date())}", marginX, pageHeight - 22f, paint)
+            canvas.drawText("Documento de comprovação de atendimento técnico sem valor fiscal ou de cobrança.", marginX, pageHeight - 40f, paint)
+            canvas.drawText("Agradecemos a confiança! • Emitido eletronicamente em ${dateFormat.format(Date())}", marginX, pageHeight - 28f, paint)
+            paint.color = Color.rgb(2, 132, 199)
+            canvas.drawText(siteUrl, marginX, pageHeight - 15f, paint)
 
             document.finishPage(page)
 
@@ -2727,11 +2877,13 @@ object ExportHelper {
                 paint.color = Color.rgb(148, 163, 184)
                 paint.textSize = 8f
                 paint.typeface = Typeface.DEFAULT
-                c.drawLine(marginX, pageHeight - 32f, marginX + contentWidth, pageHeight - 32f, paint)
-                c.drawText("Belotto Tech • Relatório com Gráficos por Tipo de Problema • $periodLabel", marginX, pageHeight - 20f, paint)
+                c.drawLine(marginX, pageHeight - 36f, marginX + contentWidth, pageHeight - 36f, paint)
+                c.drawText("Belotto Tech • Relatório com Gráficos por Tipo de Problema • $periodLabel", marginX, pageHeight - 24f, paint)
                 val pStr = "Página $pNum"
                 val pWidth = paint.measureText(pStr)
-                c.drawText(pStr, marginX + contentWidth - pWidth, pageHeight - 20f, paint)
+                c.drawText(pStr, marginX + contentWidth - pWidth, pageHeight - 24f, paint)
+                paint.color = Color.rgb(2, 132, 199)
+                c.drawText(resolveCompanyWebsite(company), marginX, pageHeight - 12f, paint)
             }
 
             fun startNewPage(sectionSubtitle: String) {
@@ -3190,7 +3342,8 @@ object ExportHelper {
         company: CompanyProfile,
         hasPdfAttachment: Boolean = false,
         hasAttendanceReport: Boolean = false,
-        pdfMode: ContractPdfMode = ContractPdfMode.INVOICE_ONLY
+        pdfMode: ContractPdfMode = ContractPdfMode.INVOICE_ONLY,
+        attachedSaleNumbers: List<String> = emptyList()
     ): String {
         val compName = company.companyName.ifBlank { "Belotto Informática" }
         val techName = company.technicianName.ifBlank { "Luis Belotto" }
@@ -3249,11 +3402,15 @@ object ExportHelper {
         if (invoice.fiscalNoteAttachments.isNotEmpty()) {
             sb.append("Nota Fiscal Anexa: ${invoice.fiscalNoteAttachments.joinToString(", ") { it.displayName }}\n\n")
         }
+        if (attachedSaleNumbers.isNotEmpty()) {
+            sb.append("PDF(s) da(s) Venda(s) em Anexo: ${attachedSaleNumbers.joinToString(", ")}\n\n")
+        }
 
         sb.append("Atenciosamente,\n")
         sb.append("$techName • $compName\n")
         if (company.phone.isNotBlank()) sb.append("Telefone/WhatsApp: ${company.phone}\n")
-        if (company.email.isNotBlank()) sb.append("E-mail: ${company.email}")
+        if (company.email.isNotBlank()) sb.append("E-mail: ${company.email}\n")
+        sb.append(resolveCompanyWebsite(company))
         return sb.toString().trimEnd()
     }
 
@@ -3471,7 +3628,7 @@ object ExportHelper {
 
             // 6. PIX / Payment Info Box
             paint.color = Color.rgb(248, 250, 252)
-            canvas.drawRoundRect(marginX, currentY, marginX + contentWidth, currentY + 72f, 8f, 8f, paint)
+            canvas.drawRoundRect(marginX, currentY, marginX + contentWidth, currentY + 56f, 8f, 8f, paint)
 
             paint.color = Color.rgb(15, 23, 42)
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -3484,14 +3641,16 @@ object ExportHelper {
             val pixStr = if (company.pixKey.isNotBlank()) "Chave PIX (${company.pixKeyType}): ${company.pixKey}" else "Consulte o técnico responsável para dados de pagamento."
             canvas.drawText(pixStr, marginX + 14f, currentY + 34f, paint)
             canvas.drawText("Favorecido: ${company.companyName} | Banco: ${company.bankInfo.ifBlank { "-" }}", marginX + 14f, currentY + 48f, paint)
-            canvas.drawText("Envie o comprovante para: ${company.phone} ou ${company.email}", marginX + 14f, currentY + 62f, paint)
 
             // 7. Footer
+            val siteUrl = resolveCompanyWebsite(company)
             paint.color = Color.rgb(148, 163, 184)
             paint.textSize = 8f
             paint.typeface = Typeface.DEFAULT
-            canvas.drawText(company.invoiceNotes, marginX, pageHeight - 40f, paint)
-            canvas.drawText("Documento gerado eletronicamente por Belotto Tech em ${dateFormat.format(Date())}", marginX, pageHeight - 28f, paint)
+            canvas.drawText(company.invoiceNotes, marginX, pageHeight - 42f, paint)
+            canvas.drawText("Documento gerado eletronicamente por Belotto Tech em ${dateFormat.format(Date())}", marginX, pageHeight - 30f, paint)
+            paint.color = Color.rgb(2, 132, 199)
+            canvas.drawText(siteUrl, marginX, pageHeight - 17f, paint)
 
             document.finishPage(page)
 
@@ -3521,10 +3680,14 @@ object ExportHelper {
         context: Context,
         invoice: ContractInvoice,
         company: CompanyProfile,
-        preferDirectContact: Boolean = true
+        preferDirectContact: Boolean = true,
+        attachedSales: List<Sale> = emptyList(),
+        clients: List<Client> = emptyList(),
+        client: Client? = null
     ) {
         val text = buildContractInvoiceWhatsAppText(invoice, company)
-        val attachedFiles = AttachmentHelper.resolveExistingAttachmentFiles(invoice.fiscalNoteAttachments)
+        val attachedFiles = AttachmentHelper.resolveExistingAttachmentFiles(invoice.fiscalNoteAttachments) +
+            buildSalePdfAttachments(context, attachedSales, clients, client, company)
         if (attachedFiles.isNotEmpty()) {
             val intentWithFiles = AttachmentHelper.buildFilesShareIntent(
                 context = context,
@@ -3533,7 +3696,15 @@ object ExportHelper {
                 bodyText = text
             )
             if (intentWithFiles != null) {
-                context.startActivity(Intent.createChooser(intentWithFiles, "Enviar Fatura + Nota Fiscal via WhatsApp"))
+                val chooserTitle = when {
+                    invoice.fiscalNoteAttachments.isNotEmpty() && attachedSales.isNotEmpty() ->
+                        "Enviar Fatura + Nota Fiscal + PDF da Venda via WhatsApp"
+                    attachedSales.isNotEmpty() ->
+                        "Enviar Fatura + PDF da Venda via WhatsApp"
+                    else ->
+                        "Enviar Fatura + Nota Fiscal via WhatsApp"
+                }
+                context.startActivity(Intent.createChooser(intentWithFiles, chooserTitle))
                 return
             }
         }
@@ -3564,20 +3735,30 @@ object ExportHelper {
         context: Context,
         invoice: ContractInvoice,
         company: CompanyProfile,
-        recipientEmailsOverride: List<String>? = null
+        recipientEmailsOverride: List<String>? = null,
+        attachedSales: List<Sale> = emptyList(),
+        clients: List<Client> = emptyList(),
+        client: Client? = null
     ) {
+        val salePdfFiles = buildSalePdfAttachments(context, attachedSales, clients, client, company)
+        val attachedSaleNums = if (salePdfFiles.isNotEmpty()) {
+            attachedSales.distinctBy { it.id }.map { it.saleNumber }
+        } else {
+            emptyList()
+        }
         val subject = buildContractInvoiceEmailSubject(invoice, company)
         val body = buildContractInvoiceEmailBody(
             invoice = invoice,
             company = company,
             hasPdfAttachment = false,
             hasAttendanceReport = false,
-            pdfMode = ContractPdfMode.INVOICE_ONLY
+            pdfMode = ContractPdfMode.INVOICE_ONLY,
+            attachedSaleNumbers = attachedSaleNums
         )
         val recipients = ContractBillingHelper.parseEmailList(
             recipientEmailsOverride?.joinToString(",") ?: invoice.clientEmail
         )
-        val attachedFiles = AttachmentHelper.resolveExistingAttachmentFiles(invoice.fiscalNoteAttachments)
+        val attachedFiles = AttachmentHelper.resolveExistingAttachmentFiles(invoice.fiscalNoteAttachments) + salePdfFiles
         if (attachedFiles.isNotEmpty()) {
             val fileEmailIntent = AttachmentHelper.buildFilesShareIntent(
                 context = context,
@@ -3587,7 +3768,7 @@ object ExportHelper {
                 recipientEmails = recipients
             )
             if (fileEmailIntent != null) {
-                context.startActivity(Intent.createChooser(fileEmailIntent, "Enviar Fatura + Nota Fiscal por E-mail"))
+                context.startActivity(Intent.createChooser(fileEmailIntent, "Enviar Fatura + Anexos por E-mail"))
                 return
             }
         }
@@ -3625,7 +3806,9 @@ object ExportHelper {
         attendanceTickets: List<Ticket>,
         attendancePeriodLabel: String,
         includeAttendanceValues: Boolean = true,
-        recipientEmailsOverride: List<String>? = null
+        recipientEmailsOverride: List<String>? = null,
+        attachedSales: List<Sale> = emptyList(),
+        clients: List<Client> = emptyList()
     ): Boolean {
         val filesWithMime = mutableListOf<Pair<File, String>>()
 
@@ -3656,29 +3839,42 @@ object ExportHelper {
         val fiscalAttachments = AttachmentHelper.resolveExistingAttachmentFiles(invoice.fiscalNoteAttachments)
         filesWithMime.addAll(fiscalAttachments)
 
+        val salePdfAttachments = buildSalePdfAttachments(context, attachedSales, clients, client, company)
+        filesWithMime.addAll(salePdfAttachments)
+
         if (filesWithMime.isEmpty()) return false
 
         val recipients = ContractBillingHelper.parseEmailList(
             recipientEmailsOverride?.joinToString(",") ?: invoice.clientEmail
         )
         val subject = buildContractInvoiceEmailSubject(invoice, company, pdfMode)
-        val hasNfSuffix = if (fiscalAttachments.isNotEmpty()) " + Nota Fiscal" else ""
+        val attachedSaleNums = if (salePdfAttachments.isNotEmpty()) {
+            attachedSales.distinctBy { it.id }.map { it.saleNumber }
+        } else {
+            emptyList()
+        }
+        val extraParts = buildList {
+            if (fiscalAttachments.isNotEmpty()) add("Nota Fiscal")
+            if (salePdfAttachments.isNotEmpty()) add("PDF da(s) Venda(s)")
+        }
+        val extraSuffix = if (extraParts.isNotEmpty()) " + ${extraParts.joinToString(" + ")}" else ""
         val bodyText = if (channel == ContractSendChannel.EMAIL) {
             buildContractInvoiceEmailBody(
                 invoice = invoice,
                 company = company,
                 hasPdfAttachment = true,
                 hasAttendanceReport = pdfMode != ContractPdfMode.INVOICE_ONLY,
-                pdfMode = pdfMode
+                pdfMode = pdfMode,
+                attachedSaleNumbers = attachedSaleNums
             )
         } else {
             when (pdfMode) {
                 ContractPdfMode.INVOICE_ONLY ->
-                    "Segue em anexo a Fatura ${invoice.invoiceNumber} (${invoice.referenceLabel})$hasNfSuffix no valor de ${formatMoney(invoice.amount)}."
+                    "Segue em anexo a Fatura ${invoice.invoiceNumber} (${invoice.referenceLabel})$extraSuffix no valor de ${formatMoney(invoice.amount)}."
                 ContractPdfMode.INVOICE_AND_ATTENDANCE ->
-                    "Seguem em anexo a Fatura ${invoice.invoiceNumber} (${invoice.referenceLabel}), o Relatório de Atendimentos$hasNfSuffix."
+                    "Seguem em anexo a Fatura ${invoice.invoiceNumber} (${invoice.referenceLabel}), o Relatório de Atendimentos$extraSuffix."
                 ContractPdfMode.ATTENDANCE_ONLY ->
-                    "Segue em anexo o Relatório de Atendimentos Técnicos (${attendancePeriodLabel})$hasNfSuffix."
+                    "Segue em anexo o Relatório de Atendimentos Técnicos (${attendancePeriodLabel})$extraSuffix."
             }
         }
 
@@ -3794,7 +3990,8 @@ object ExportHelper {
         sb.append("Atenciosamente,\n")
         sb.append("$techName • $compName\n")
         if (company.phone.isNotBlank()) sb.append("Telefone/WhatsApp: ${company.phone}\n")
-        if (company.email.isNotBlank()) sb.append("E-mail: ${company.email}")
+        if (company.email.isNotBlank()) sb.append("E-mail: ${company.email}\n")
+        sb.append(resolveCompanyWebsite(company))
         return sb.toString().trimEnd()
     }
 
@@ -4015,11 +4212,14 @@ object ExportHelper {
             )
 
             // 7. Footer
+            val siteUrl = resolveCompanyWebsite(company)
             paint.color = Color.rgb(148, 163, 184)
             paint.textSize = 8f
             paint.typeface = Typeface.DEFAULT
-            canvas.drawText("Recibo emitido por ${company.technicianName} (${company.phone}) • ${company.email}", marginX, pageHeight - 40f, paint)
-            canvas.drawText("Documento gerado eletronicamente por Belotto Tech em ${dateFormat.format(Date())}", marginX, pageHeight - 28f, paint)
+            canvas.drawText(buildReceiptIssuedByLine(company), marginX, pageHeight - 42f, paint)
+            canvas.drawText("Documento gerado eletronicamente por Belotto Tech em ${dateFormat.format(Date())}", marginX, pageHeight - 30f, paint)
+            paint.color = Color.rgb(2, 132, 199)
+            canvas.drawText(siteUrl, marginX, pageHeight - 17f, paint)
 
             document.finishPage(page)
 
@@ -4231,7 +4431,8 @@ object ExportHelper {
         sb.append("Atenciosamente,\n")
         sb.append("$techName • $compName\n")
         if (company.phone.isNotBlank()) sb.append("Telefone/WhatsApp: ${company.phone}\n")
-        if (company.email.isNotBlank()) sb.append("E-mail: ${company.email}")
+        if (company.email.isNotBlank()) sb.append("E-mail: ${company.email}\n")
+        sb.append(resolveCompanyWebsite(company))
         return sb.toString().trimEnd()
     }
 
@@ -4386,6 +4587,48 @@ object ExportHelper {
         context.startActivity(Intent.createChooser(intent, "Compartilhar Venda"))
     }
 
+    fun copySaleTextToClipboard(context: Context, sale: Sale, company: CompanyProfile) =
+        SaleExportHelper.copySaleTextToClipboard(context, sale, company)
+
+    fun buildSaleEmailSubject(sale: Sale, company: CompanyProfile): String =
+        SaleExportHelper.buildSaleEmailSubject(sale, company)
+
+    fun buildSaleEmailBody(
+        sale: Sale,
+        company: CompanyProfile,
+        hasPdfAttachment: Boolean = false
+    ): String = SaleExportHelper.buildSaleEmailBody(sale, company, hasPdfAttachment)
+
+    fun generateSalePdf(
+        context: Context,
+        sale: Sale,
+        client: Client?,
+        company: CompanyProfile
+    ): File? = SaleExportHelper.generateSalePdf(context, sale, client, company)
+
+    fun shareSalePdf(
+        context: Context,
+        sale: Sale,
+        company: CompanyProfile,
+        client: Client? = null
+    ): Boolean = SaleExportHelper.shareSalePdf(context, sale, company, client)
+
+    fun shareSaleEmail(
+        context: Context,
+        sale: Sale,
+        company: CompanyProfile,
+        recipientEmailsOverride: List<String>? = null,
+        attachSalePdf: Boolean = true,
+        client: Client? = null
+    ): Boolean = SaleExportHelper.shareSaleEmail(
+        context = context,
+        sale = sale,
+        company = company,
+        recipientEmailsOverride = recipientEmailsOverride,
+        attachSalePdf = attachSalePdf,
+        client = client
+    )
+
     fun buildSaleInstallmentReminderWhatsAppText(
         sale: Sale,
         installment: SaleInstallment,
@@ -4497,6 +4740,7 @@ object ExportHelper {
         sb.append("Caso já tenha realizado o pagamento, desconsidere este aviso e encaminhe o comprovante.\n\n")
         sb.append("Atenciosamente,\n$techName • $compName")
         if (company.phone.isNotBlank()) sb.append("\nTelefone/WhatsApp: ${company.phone}")
+        sb.append("\n${resolveCompanyWebsite(company)}")
         return sb.toString().trimEnd()
     }
 
@@ -4561,10 +4805,12 @@ object ExportHelper {
                 paint.color = Color.rgb(148, 163, 184)
                 paint.textSize = 8f
                 paint.typeface = Typeface.DEFAULT
-                c.drawLine(marginX, pageHeight - 30f, marginX + contentWidth, pageHeight - 30f, paint)
-                c.drawText("${company.companyName} • Relatório Financeiro de Recebimentos", marginX, pageHeight - 18f, paint)
+                c.drawLine(marginX, pageHeight - 36f, marginX + contentWidth, pageHeight - 36f, paint)
+                c.drawText("${company.companyName} • Relatório Financeiro de Recebimentos", marginX, pageHeight - 24f, paint)
                 val pStr = "Página $pNum"
-                c.drawText(pStr, marginX + contentWidth - paint.measureText(pStr), pageHeight - 18f, paint)
+                c.drawText(pStr, marginX + contentWidth - paint.measureText(pStr), pageHeight - 24f, paint)
+                paint.color = Color.rgb(2, 132, 199)
+                c.drawText(resolveCompanyWebsite(company), marginX, pageHeight - 12f, paint)
             }
 
             fun startNewPage(withTableHeader: Boolean = false) {

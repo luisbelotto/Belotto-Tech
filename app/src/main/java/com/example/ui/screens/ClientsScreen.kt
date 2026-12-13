@@ -80,6 +80,7 @@ fun ClientsScreen(
     onUpdateContractInvoiceEmails: (ContractInvoice, List<String>) -> Unit = { _, _ -> },
     onUpdateContractInvoiceAttachments: (ContractInvoice, List<InvoiceAttachment>) -> Unit = { _, _ -> },
     onUpdateContractInvoiceIncludedSales: (ContractInvoice, List<ContractInvoiceIncludedSale>) -> Unit = { _, _ -> },
+    onSaveContractInvoice: (ContractInvoice, (ContractInvoice) -> Unit) -> Unit = { _, _ -> },
     onDeleteContractInvoice: (Long) -> Unit = {},
     onProcessDueContractInvoices: () -> Unit = {}
 ) {
@@ -93,6 +94,7 @@ fun ClientsScreen(
     var editingContract by remember { mutableStateOf<ClientContract?>(null) }
     var preselectedContractClient by remember { mutableStateOf<Client?>(null) }
     var generateInvoiceTargetContract by remember { mutableStateOf<ClientContract?>(null) }
+    var editingContractInvoice by remember { mutableStateOf<ContractInvoice?>(null) }
     var sendDialogInvoice by remember { mutableStateOf<ContractInvoice?>(null) }
     var receiptDialogInvoice by remember { mutableStateOf<ContractInvoice?>(null) }
     var overdueAlertDialogInvoice by remember { mutableStateOf<ContractInvoice?>(null) }
@@ -392,6 +394,9 @@ fun ClientsScreen(
                     onGenerateInvoiceClick = { ctr ->
                         generateInvoiceTargetContract = ctr
                     },
+                    onEditInvoiceClick = { inv ->
+                        editingContractInvoice = inv
+                    },
                     onSendInvoiceClick = { inv ->
                         sendDialogInvoice = inv
                     },
@@ -401,6 +406,9 @@ fun ClientsScreen(
                                 receiptDialogInvoice = updatedInv
                             }
                         }
+                    },
+                    onUpdateInvoicePaidDate = { inv, pickedMillis ->
+                        onSaveContractInvoice(inv.copy(isPaid = true, paidAt = pickedMillis)) { _ -> }
                     },
                     onOpenReceiptClick = { inv ->
                         receiptDialogInvoice = inv
@@ -492,7 +500,27 @@ fun ClientsScreen(
             clients = clients,
             companyProfile = companyProfile,
             onUpdateInvoiceEmails = onUpdateContractInvoiceEmails,
+            onUpdateInvoicePaidDate = { inv, pickedMillis ->
+                onSaveContractInvoice(inv.copy(isPaid = true, paidAt = pickedMillis)) { updatedInv ->
+                    receiptDialogInvoice = updatedInv
+                }
+            },
             onDismiss = { receiptDialogInvoice = null }
+        )
+    }
+
+    editingContractInvoice?.let { inv ->
+        val latestInv = contractInvoices.firstOrNull { it.id == inv.id } ?: inv
+        ContractInvoiceEditDialog(
+            invoice = latestInv,
+            clients = clients,
+            contracts = contracts,
+            sales = sales,
+            onDismiss = { editingContractInvoice = null },
+            onSave = { updatedInvoice ->
+                editingContractInvoice = null
+                onSaveContractInvoice(updatedInvoice) { _ -> }
+            }
         )
     }
 

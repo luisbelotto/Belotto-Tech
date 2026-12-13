@@ -154,6 +154,12 @@ object BackupManager {
         comp.put("bankInfo", companyProfile.bankInfo)
         comp.put("invoiceNotes", companyProfile.invoiceNotes)
         comp.put("logoFilePath", companyProfile.logoFilePath ?: "")
+        comp.put(
+            "website",
+            companyProfile.website.trim()
+                .replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+                .ifBlank { "www.belottoinfo.com.br" }
+        )
         root.put("companyProfile", comp)
 
         // Contracts

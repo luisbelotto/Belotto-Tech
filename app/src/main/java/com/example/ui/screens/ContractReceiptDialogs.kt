@@ -272,6 +272,7 @@ fun ContractReceiptShareDialog(
     clients: List<Client>,
     companyProfile: CompanyProfile,
     onUpdateInvoiceEmails: (ContractInvoice, List<String>) -> Unit = { _, _ -> },
+    onUpdateInvoicePaidDate: ((ContractInvoice, Long) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -368,6 +369,20 @@ fun ContractReceiptShareDialog(
                             color = Color(0xFF047857)
                         )
                     }
+                }
+                if (onUpdateInvoicePaidDate != null) {
+                    com.example.ui.components.PaymentDateEditCard(
+                        paidAtMillis = invoice.paidAt ?: System.currentTimeMillis(),
+                        onClick = {
+                            com.example.ui.components.openPaymentDatePicker(
+                                context = context,
+                                initialMillis = invoice.paidAt ?: System.currentTimeMillis()
+                            ) { picked ->
+                                onUpdateInvoicePaidDate(invoice, picked)
+                            }
+                        },
+                        testTag = "button_edit_receipt_contract_paid_date"
+                    )
                 }
 
                 Button(
