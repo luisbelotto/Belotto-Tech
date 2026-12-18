@@ -88,14 +88,15 @@ fun ContractInvoiceEditDialog(
     }
     var newEmailInput by remember(invoice.id) { mutableStateOf("") }
 
-    val existingSalesById = remember(invoice.id, invoice.includedSales) {
-        invoice.includedSales.associateBy { it.saleId }
+    val existingInclusionsBySaleId = remember(invoice.id, invoice.includedSales) {
+        invoice.includedSales.groupBy { it.saleId }
     }
-    val candidateSales = remember(invoice.clientId, invoice.clientName, sales) {
+    val candidateSales = remember(invoice.contractId, invoice.clientId, invoice.clientName, sales) {
         ContractBillingHelper.resolveCandidateSalesForClient(
             clientId = invoice.clientId,
             clientName = invoice.clientName,
-            sales = sales
+            sales = sales,
+            contractId = invoice.contractId
         )
     }
     val orphanedIncludedSales = remember(invoice.includedSales, candidateSales) {
@@ -107,11 +108,17 @@ fun ContractInvoiceEditDialog(
     }
 
     val parsedBaseAmount = baseAmountInput.replace(",", ".").toDoubleOrNull()
-    val chosenIncludedSales = remember(candidateSales, orphanedIncludedSales, selectedSaleIds, existingSalesById) {
+    val chosenIncludedSales = remember(candidateSales, orphanedIncludedSales, selectedSaleIds, existingInclusionsBySaleId, dueDate, invoice) {
         val fromCandidates = candidateSales
             .filter { it.id in selectedSaleIds }
-            .map { sale ->
-                existingSalesById[sale.id] ?: ContractBillingHelper.toIncludedSale(sale)
+            .flatMap { sale ->
+                existingInclusionsBySaleId[sale.id]
+                    ?: ContractBillingHelper.toManualIncludedSalesForInvoice(
+                        sale = sale,
+                        periodStartAt = invoice.periodStartAt,
+                        periodEndAt = invoice.periodEndAt,
+                        invoiceDueDate = dueDate
+                    )
             }
         val fromOrphaned = orphanedIncludedSales.filter { it.saleId in selectedSaleIds }
         fromCandidates + fromOrphaned
@@ -395,8 +402,17 @@ fun ContractInvoiceEditDialog(
                         } else {
                             candidateSales.forEach { sale ->
                                 val isSelected = sale.id in selectedSaleIds
-                                val includedAmt = existingSalesById[sale.id]?.amount
-                                    ?: ContractBillingHelper.defaultIncludedAmountForSale(sale)
+                                val previewInclusions = existingInclusionsBySaleId[sale.id]
+                                    ?: ContractBillingHelper.toManualIncludedSalesForInvoice(
+                                        sale = sale,
+                                        periodStartAt = invoice.periodStartAt,
+                                        periodEndAt = invoice.periodEndAt,
+                                        invoiceDueDate = dueDate
+                                    )
+                                val includedAmt = previewInclusions.sumOf { it.amount }
+                                val installmentBadge = previewInclusions.firstOrNull()
+                                    ?.takeIf { it.installmentId != null }
+                                    ?.summary
                                 val statusText = if (sale.isFullyPaid) "Quitada" else "Em aberto"
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
@@ -439,10 +455,22 @@ fun ContractInvoiceEditDialog(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "${dateFormat.format(Date(sale.saleDate))} • ${sale.paymentSummaryLabel} ($statusText)",
+                                                text = if (!installmentBadge.isNullOrBlank()) {
+                                                    "$installmentBadge • ${dateFormat.format(Date(sale.saleDate))}"
+                                                } else {
+                                                    "${dateFormat.format(Date(sale.saleDate))} • ${sale.paymentSummaryLabel} ($statusText)"
+                                                },
                                                 fontSize = 10.5.sp,
                                                 color = if (sale.isFullyPaid) Color(0xFF64748B) else Color(0xFFB45309)
                                             )
+                                            if (sale.linkedContractId == invoice.contractId) {
+                                                Text(
+                                                    text = "Vinculada a este contrato",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = BelottoBluePrimary
+                                                )
+                                            }
                                         }
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(

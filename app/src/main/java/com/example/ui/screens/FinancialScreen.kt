@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.*
 import com.example.ui.components.FinancialClientsBarCard
+import com.example.ui.components.FinancialCostsBreakdownCard
 import com.example.ui.components.FinancialMonthlyReceivedBarChart
 import com.example.ui.components.FinancialOriginDonutCard
 import com.example.ui.components.FinancialReceivedVsPendingCard
@@ -45,13 +46,15 @@ import java.util.Locale
 
 enum class FinancialSubTab(val label: String) {
     RECEBIMENTOS("Recebimentos"),
-    VENDAS("Vendas")
+    VENDAS("Vendas"),
+    CUSTOS("Custos")
 }
 
 private enum class FinancialEntriesView(val label: String) {
     TODOS("Todos"),
-    RECEBIDOS("Recebimentos Pagos"),
-    A_RECEBER("A Receber")
+    RECEBIDOS("Recebimentos"),
+    A_RECEBER("A Receber"),
+    CUSTOS("Custos")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -61,8 +64,11 @@ fun FinancialScreen(
     contractInvoices: List<ContractInvoice>,
     sales: List<Sale>,
     clients: List<Client>,
+    contracts: List<ClientContract> = emptyList(),
+    costs: List<FinancialCost> = emptyList(),
     companyProfile: CompanyProfile,
     nextSaleNumber: String,
+    nextCostNumber: String = "#CST-1001",
     initialSubTab: FinancialSubTab = FinancialSubTab.RECEBIMENTOS,
     externalOpenSaleId: Long? = null,
     onConsumeExternalSaleId: () -> Unit = {},
@@ -71,6 +77,8 @@ fun FinancialScreen(
     onToggleSaleCashPaid: (Sale, Boolean) -> Unit,
     onToggleSaleDownPaymentPaid: (Sale, Boolean) -> Unit,
     onToggleSaleInstallmentPaid: (Sale, SaleInstallment, Boolean) -> Unit,
+    onSaveCost: (FinancialCost) -> Unit = {},
+    onDeleteCost: (Long) -> Unit = {},
     onUpdateReceivedPaymentDate: (String, Long) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
@@ -94,7 +102,7 @@ fun FinancialScreen(
     var originFilter by remember { mutableStateOf<PaymentOrigin?>(null) }
     var entriesView by remember { mutableStateOf(FinancialEntriesView.TODOS) }
 
-    val summary = remember(tickets, contractInvoices, sales, selectedPeriod, selectedYear, selectedMonth, originFilter) {
+    val summary = remember(tickets, contractInvoices, sales, costs, selectedPeriod, selectedYear, selectedMonth, originFilter) {
         FinancialAggregator.buildSummary(
             tickets = tickets,
             contractInvoices = contractInvoices,
@@ -102,7 +110,8 @@ fun FinancialScreen(
             period = selectedPeriod,
             selectedYear = selectedYear,
             selectedMonthZeroBased = selectedMonth,
-            originFilter = originFilter
+            originFilter = originFilter,
+            costs = costs
         )
     }
 
@@ -127,7 +136,7 @@ fun FinancialScreen(
                     titleContentColor = BelottoBluePrimary
                 ),
                 actions = {
-                    if (selectedSubTab == FinancialSubTab.RECEBIMENTOS) {
+                    if (selectedSubTab != FinancialSubTab.VENDAS) {
                         IconButton(
                             onClick = {
                                 val ok = ExportHelper.shareFinancialReceivedPdf(
@@ -156,7 +165,7 @@ fun FinancialScreen(
                 .padding(paddingValues)
                 .background(BackgroundLight)
         ) {
-            // Segmented Sub-Tabs: Recebimentos | Vendas
+            // Segmented Sub-Tabs: Recebimentos | Vendas | Custos
             Surface(
                 color = Color.White,
                 shadowElevation = 2.dp
@@ -169,9 +178,16 @@ fun FinancialScreen(
                 ) {
                     FinancialSubTab.values().forEach { tab ->
                         val selected = selectedSubTab == tab
-                        val badgeSuffix = if (tab == FinancialSubTab.VENDAS && activeRemindersCount > 0) {
-                            " ($activeRemindersCount)"
-                        } else ""
+                        val badgeSuffix = when {
+                            tab == FinancialSubTab.VENDAS && activeRemindersCount > 0 -> " ($activeRemindersCount)"
+                            tab == FinancialSubTab.CUSTOS && costs.isNotEmpty() -> " (${costs.size})"
+                            else -> ""
+                        }
+                        val tabTestTag = when (tab) {
+                            FinancialSubTab.RECEBIMENTOS -> "tab_financial_received"
+                            FinancialSubTab.VENDAS -> "tab_financial_sales"
+                            FinancialSubTab.CUSTOS -> "tab_financial_costs"
+                        }
                         FilterChip(
                             selected = selected,
                             onClick = { selectedSubTab = tab },
@@ -179,19 +195,19 @@ fun FinancialScreen(
                                 Text(
                                     text = "${tab.label}$badgeSuffix",
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = BelottoBluePrimary,
+                                selectedContainerColor = if (tab == FinancialSubTab.CUSTOS) Color(0xFFDC2626) else BelottoBluePrimary,
                                 selectedLabelColor = Color.White
                             ),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
-                                .testTag(
-                                    if (tab == FinancialSubTab.RECEBIMENTOS) "tab_financial_received" else "tab_financial_sales"
-                                )
+                                .testTag(tabTestTag)
                         )
                     }
                 }
@@ -201,6 +217,8 @@ fun FinancialScreen(
                 SalesSection(
                     sales = sales,
                     clients = clients,
+                    contracts = contracts,
+                    contractInvoices = contractInvoices,
                     companyProfile = companyProfile,
                     nextSaleNumber = nextSaleNumber,
                     externalOpenSaleId = externalOpenSaleId,
@@ -210,6 +228,14 @@ fun FinancialScreen(
                     onToggleCashPaid = onToggleSaleCashPaid,
                     onToggleDownPaymentPaid = onToggleSaleDownPaymentPaid,
                     onToggleInstallmentPaid = onToggleSaleInstallmentPaid
+                )
+            } else if (selectedSubTab == FinancialSubTab.CUSTOS) {
+                CostsSection(
+                    costs = costs,
+                    sales = sales,
+                    nextCostNumber = nextCostNumber,
+                    onSaveCost = onSaveCost,
+                    onDeleteCost = onDeleteCost
                 )
             } else {
                 LazyColumn(
@@ -406,6 +432,85 @@ fun FinancialScreen(
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { selectedSubTab = FinancialSubTab.CUSTOS }
+                                            .testTag("card_hero_total_costs"),
+                                        color = Color(0xFFFEF2F2),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, Color(0xFFFECACA))
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = "Custos Lançados",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFF991B1B)
+                                            )
+                                            Text(
+                                                text = currencyFormat.format(summary.totalCosts),
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFFDC2626),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${summary.costEntries.size} lançamento(s) • Toque p/ gerenciar",
+                                                fontSize = 10.sp,
+                                                color = Color(0xFFB91C1C),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    val profitPositive = summary.netProfit >= 0.0
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("card_hero_net_profit"),
+                                        color = if (profitPositive) Color(0xFFF0F9FF) else Color(0xFFFEF2F2),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, if (profitPositive) Color(0xFFBAE6FD) else Color(0xFFFECACA))
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = "Saldo Líquido (Lucro)",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (profitPositive) BelottoBlueDark else Color(0xFF991B1B)
+                                            )
+                                            Text(
+                                                text = currencyFormat.format(summary.netProfit),
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (profitPositive) BelottoBluePrimary else Color(0xFFDC2626),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "Recebido - Custos ($periodLabel)",
+                                                fontSize = 10.sp,
+                                                color = Color(0xFF475569),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     MiniOriginBox(
@@ -450,7 +555,7 @@ fun FinancialScreen(
                                 ) {
                                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Gerar Relatório PDF (Pagos e A Receber)", fontWeight = FontWeight.Bold)
+                                    Text("Gerar Relatório PDF (Receitas, Custos e A Receber)", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                                 }
                             }
                         }
@@ -466,6 +571,16 @@ fun FinancialScreen(
                             totalReceived = summary.totalReceived
                         )
                     }
+                    if (summary.totalCosts > 0.009 || costs.isNotEmpty()) {
+                        item {
+                            FinancialCostsBreakdownCard(
+                                costStats = summary.costCategoryStats,
+                                totalCosts = summary.totalCosts,
+                                totalReceived = summary.totalReceived,
+                                netProfit = summary.netProfit
+                            )
+                        }
+                    }
                     item {
                         FinancialReceivedVsPendingCard(
                             totalReceived = summary.totalReceived,
@@ -478,7 +593,7 @@ fun FinancialScreen(
                         }
                     }
 
-                    // Section View Filter: Todos | Recebimentos Pagos | A Receber
+                    // Section View Filter: Todos | Recebimentos | A Receber | Custos
                     item {
                         Row(
                             modifier = Modifier
@@ -491,14 +606,17 @@ fun FinancialScreen(
                                     FinancialEntriesView.TODOS -> ""
                                     FinancialEntriesView.RECEBIDOS -> " (${summary.entries.size})"
                                     FinancialEntriesView.A_RECEBER -> " (${summary.pendingEntries.size})"
+                                    FinancialEntriesView.CUSTOS -> " (${summary.costEntries.size})"
                                 }
                                 FilterChip(
                                     selected = entriesView == viewOption,
                                     onClick = { entriesView = viewOption },
                                     label = { Text("${viewOption.label}$countSuffix", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
-                                    modifier = Modifier.testTag("chip_financial_view_${viewOption.name.lowercase()}"),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("chip_financial_view_${viewOption.name.lowercase()}"),
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = BelottoBluePrimary,
+                                        selectedContainerColor = if (viewOption == FinancialEntriesView.CUSTOS) Color(0xFFDC2626) else BelottoBluePrimary,
                                         selectedLabelColor = Color.White
                                     )
                                 )
@@ -507,7 +625,7 @@ fun FinancialScreen(
                     }
 
                     // Received Payments History
-                    if (entriesView != FinancialEntriesView.A_RECEBER) {
+                    if (entriesView == FinancialEntriesView.TODOS || entriesView == FinancialEntriesView.RECEBIDOS) {
                         item {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -578,7 +696,7 @@ fun FinancialScreen(
                     }
 
                     // Open Receivables List
-                    if (entriesView != FinancialEntriesView.RECEBIDOS) {
+                    if (entriesView == FinancialEntriesView.TODOS || entriesView == FinancialEntriesView.A_RECEBER) {
                         item {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -633,6 +751,77 @@ fun FinancialScreen(
                                     entry = pending,
                                     currencyFormat = currencyFormat,
                                     dateFmt = dateFmt
+                                )
+                            }
+                        }
+                    }
+
+                    // Costs List in Financial Report Overview
+                    if (entriesView == FinancialEntriesView.TODOS || entriesView == FinancialEntriesView.CUSTOS) {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Custos Lançados (${summary.costEntries.size})",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    color = Color(0xFF0F172A)
+                                )
+                                TextButton(
+                                    onClick = { selectedSubTab = FinancialSubTab.CUSTOS },
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                ) {
+                                    Text(
+                                        text = "Gerenciar (${currencyFormat.format(summary.totalCosts)})",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp,
+                                        color = Color(0xFFDC2626)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (summary.costEntries.isEmpty()) {
+                            item {
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, Color(0xFFE2E8F0))
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(20.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = "Nenhum custo lançado neste período.",
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFF475569)
+                                        )
+                                        Text(
+                                            text = "Acesse a aba Custos para lançar equipamentos, terceirizados, Uber/entregas e despesas.",
+                                            fontSize = 12.sp,
+                                            color = Color(0xFF64748B)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            items(summary.costEntries, key = { "overview_cost_${it.id}" }) { cost ->
+                                val linkedSale = remember(sales, cost.linkedSaleId) {
+                                    cost.linkedSaleId?.let { sid -> sales.firstOrNull { it.id == sid } }
+                                }
+                                CostListCard(
+                                    cost = cost,
+                                    linkedSale = linkedSale,
+                                    currencyFormat = currencyFormat,
+                                    dateFmt = dateFmt,
+                                    onEdit = { selectedSubTab = FinancialSubTab.CUSTOS }
                                 )
                             }
                         }

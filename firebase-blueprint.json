@@ -1,0 +1,253 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated team member profile and active workspace link.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "activeWorkspaceId": { "type": "string" },
+        "role": { "type": "string", "enum": ["ADMIN", "MEMBER"] },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Shared company workspace with role lists (adminUids vs memberUids).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "inviteCode": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "adminUids": { "type": "array", "items": { "type": "string" } },
+        "membersInfo": { "type": "array", "items": { "type": "object" } },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["name", "ownerUid", "inviteCode", "memberUids", "adminUids", "membersInfo", "createdAt", "updatedAt"]
+    },
+    "WorkspaceInvite": {
+      "title": "WorkspaceInvite",
+      "description": "Exact-code invite lookup document; listing disabled to prevent enumeration.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "workspaceName": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "adminUids": { "type": "array", "items": { "type": "string" } },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["workspaceId", "workspaceName", "ownerUid", "adminUids", "active", "createdAt", "updatedAt"]
+    },
+    "JoinRequest": {
+      "title": "JoinRequest",
+      "description": "Pending or approved request from a team member using a valid invite code.",
+      "type": "object",
+      "properties": {
+        "requesterUid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "inviteCode": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "adminUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["requesterUid", "email", "displayName", "inviteCode", "status", "adminUids", "createdAt", "updatedAt"]
+    },
+    "Client": {
+      "title": "Client",
+      "description": "Customer record accessible to all workspace members.",
+      "type": "object",
+      "properties": {
+        "localId": { "type": "integer" },
+        "name": { "type": "string" },
+        "document": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "address": { "type": "string" },
+        "branches": { "type": "array", "items": { "type": "string" } },
+        "customHourlyRate": { "type": "number" },
+        "notes": { "type": "string" },
+        "clientCreatedAt": { "type": "integer" },
+        "logoFilePath": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["localId", "name", "memberUids", "createdAt", "updatedAt"]
+    },
+    "Ticket": {
+      "title": "Ticket",
+      "description": "Service ticket record synced across workspace members (binary photos remain local).",
+      "type": "object",
+      "properties": {
+        "localId": { "type": "integer" },
+        "ticketNumber": { "type": "string" },
+        "clientId": { "type": "integer" },
+        "clientName": { "type": "string" },
+        "title": { "type": "string" },
+        "status": { "type": "string" },
+        "priority": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["localId", "ticketNumber", "clientName", "title", "status", "memberUids", "createdAt", "updatedAt"]
+    },
+    "Quote": {
+      "title": "Quote",
+      "description": "Technical quote record synced across workspace members.",
+      "type": "object",
+      "properties": {
+        "localId": { "type": "integer" },
+        "quoteNumber": { "type": "string" },
+        "clientName": { "type": "string" },
+        "title": { "type": "string" },
+        "status": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["localId", "quoteNumber", "clientName", "title", "status", "memberUids", "createdAt", "updatedAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Operational notification synced across workspace members.",
+      "type": "object",
+      "properties": {
+        "localId": { "type": "integer" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "timestamp": { "type": "integer" },
+        "isRead": { "type": "boolean" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["localId", "title", "message", "memberUids", "createdAt", "updatedAt"]
+    },
+    "CompanyPublicProfile": {
+      "title": "CompanyPublicProfile",
+      "description": "Public company identification for RAT/Reports; readable by members, writable only by ADMIN.",
+      "type": "object",
+      "properties": {
+        "companyName": { "type": "string" },
+        "document": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "address": { "type": "string" },
+        "technicianName": { "type": "string" },
+        "website": { "type": "string" },
+        "logoFilePath": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "adminUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["companyName", "memberUids", "adminUids", "createdAt", "updatedAt"]
+    },
+    "CompanyBillingConfig": {
+      "title": "CompanyBillingConfig",
+      "description": "Sensitive company billing/PIX settings strictly restricted to ADMIN.",
+      "type": "object",
+      "properties": {
+        "defaultHourlyRate": { "type": "number" },
+        "pixKey": { "type": "string" },
+        "pixKeyType": { "type": "string" },
+        "bankInfo": { "type": "string" },
+        "invoiceNotes": { "type": "string" },
+        "adminUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["defaultHourlyRate", "adminUids", "createdAt", "updatedAt"]
+    },
+    "ClientContract": {
+      "title": "ClientContract",
+      "description": "Fixed recurring contract strictly restricted to ADMIN.",
+      "type": "object",
+      "properties": {
+        "localId": { "type": "integer" },
+        "contractNumber": { "type": "string" },
+        "clientName": { "type": "string" },
+        "title": { "type": "string" },
+        "amount": { "type": "number" },
+        "adminUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["localId", "contractNumber", "clientName", "title", "amount", "adminUids", "createdAt", "updatedAt"]
+    },
+    "ContractInvoice": {
+      "title": "ContractInvoice",
+      "description": "Fixed contract monthly invoice strictly restricted to ADMIN.",
+      "type": "object",
+      "properties": {
+        "localId": { "type": "integer" },
+        "invoiceNumber": { "type": "string" },
+        "contractId": { "type": "integer" },
+        "clientName": { "type": "string" },
+        "amount": { "type": "number" },
+        "adminUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["localId", "invoiceNumber", "contractId", "clientName", "amount", "adminUids", "createdAt", "updatedAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Equipment/service sale strictly restricted to ADMIN.",
+      "type": "object",
+      "properties": {
+        "localId": { "type": "integer" },
+        "saleNumber": { "type": "string" },
+        "clientName": { "type": "string" },
+        "title": { "type": "string" },
+        "adminUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["localId", "saleNumber", "clientName", "title", "adminUids", "createdAt", "updatedAt"]
+    },
+    "FinancialCost": {
+      "title": "FinancialCost",
+      "description": "Business expense/cost strictly restricted to ADMIN.",
+      "type": "object",
+      "properties": {
+        "localId": { "type": "integer" },
+        "costNumber": { "type": "string" },
+        "category": { "type": "string" },
+        "description": { "type": "string" },
+        "amount": { "type": "number" },
+        "adminUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["localId", "costNumber", "category", "description", "amount", "adminUids", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" } },
+    "/workspaceInvites/{inviteCode}": { "schema": { "$ref": "#/entities/WorkspaceInvite" } },
+    "/workspaces/{workspaceId}": { "schema": { "$ref": "#/entities/Workspace" } },
+    "/workspaces/{workspaceId}/joinRequests/{requesterUid}": { "schema": { "$ref": "#/entities/JoinRequest" } },
+    "/workspaces/{workspaceId}/clients/{docId}": { "schema": { "$ref": "#/entities/Client" } },
+    "/workspaces/{workspaceId}/tickets/{docId}": { "schema": { "$ref": "#/entities/Ticket" } },
+    "/workspaces/{workspaceId}/quotes/{docId}": { "schema": { "$ref": "#/entities/Quote" } },
+    "/workspaces/{workspaceId}/notifications/{docId}": { "schema": { "$ref": "#/entities/AppNotification" } },
+    "/workspaces/{workspaceId}/settings/companyPublic": { "schema": { "$ref": "#/entities/CompanyPublicProfile" } },
+    "/workspaces/{workspaceId}/settings/billingPrivate": { "schema": { "$ref": "#/entities/CompanyBillingConfig" } },
+    "/workspaces/{workspaceId}/contracts/{docId}": { "schema": { "$ref": "#/entities/ClientContract" } },
+    "/workspaces/{workspaceId}/contractInvoices/{docId}": { "schema": { "$ref": "#/entities/ContractInvoice" } },
+    "/workspaces/{workspaceId}/sales/{docId}": { "schema": { "$ref": "#/entities/Sale" } },
+    "/workspaces/{workspaceId}/costs/{docId}": { "schema": { "$ref": "#/entities/FinancialCost" } }
+  }
+}

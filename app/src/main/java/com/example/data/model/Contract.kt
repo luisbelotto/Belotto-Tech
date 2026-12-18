@@ -65,8 +65,21 @@ data class ContractInvoiceIncludedSale(
     val saleNumber: String,
     val title: String,
     val amount: Double,
-    val summary: String = ""
+    val summary: String = "",
+    val installmentId: Long? = null,
+    val installmentNumber: Int? = null,
+    val totalInstallments: Int? = null
 )
+
+data class ContractSaleBillingSchedule(
+    val firstDueDate: Long,
+    val dueDay: Int,
+    val contract: ClientContract? = null,
+    val hasMonthlyInvoices: Boolean = false
+) {
+    val isAlignedToClientSchedule: Boolean
+        get() = contract != null || hasMonthlyInvoices
+}
 
 data class ContractInvoice(
     val id: Long = 0,
@@ -398,16 +411,19 @@ object ContractBillingHelper {
     fun resolveCandidateSalesForClient(
         clientId: Long,
         clientName: String,
-        sales: List<Sale>
+        sales: List<Sale>,
+        contractId: Long? = null
     ): List<Sale> {
         val trimmedName = clientName.trim()
         return sales
             .filter { sale ->
-                (clientId > 0L && sale.clientId > 0L && sale.clientId == clientId) ||
+                (contractId != null && contractId > 0L && sale.linkedContractId == contractId) ||
+                    (clientId > 0L && sale.clientId > 0L && sale.clientId == clientId) ||
                     (trimmedName.isNotBlank() && sale.clientName.trim().equals(trimmedName, ignoreCase = true))
             }
             .sortedWith(
-                compareBy<Sale> { it.isFullyPaid }
+                compareByDescending<Sale> { contractId != null && contractId > 0L && it.linkedContractId == contractId }
+                    .thenBy { it.isFullyPaid }
                     .thenByDescending { it.saleDate }
             )
     }
@@ -436,5 +452,300 @@ object ContractBillingHelper {
             amount = amount,
             summary = statusSummary
         )
+    }
+
+    fun isDateInInvoiceBillingPeriod(
+        dateMillis: Long,
+        periodStartAt: Long,
+        periodEndAt: Long,
+        invoiceDueDate: Long
+    ): Boolean {
+        if (dateMillis in periodStartAt..periodEndAt) return true
+        val calDate = Calendar.getInstance().apply { timeInMillis = dateMillis }
+        val calInv = Calendar.getInstance().apply { timeInMillis = invoiceDueDate }
+        return calDate.get(Calendar.YEAR) == calInv.get(Calendar.YEAR) &&
+            calDate.get(Calendar.MONTH) == calInv.get(Calendar.MONTH)
+    }
+
+    fun findMatchingOpenInstallmentsForInvoice(
+        sale: Sale,
+        periodStartAt: Long,
+        periodEndAt: Long,
+        invoiceDueDate: Long,
+        excludedInstallmentIds: Set<Long> = emptySet()
+    ): List<SaleInstallment> {
+        if (sale.paymentType != SalePaymentType.PARCELADO) return emptyList()
+        return sale.installments
+            .filter { inst ->
+                !inst.isPaid &&
+                    inst.id !in excludedInstallmentIds &&
+                    isDateInInvoiceBillingPeriod(inst.dueDate, periodStartAt, periodEndAt, invoiceDueDate)
+            }
+            .sortedBy { it.dueDate }
+    }
+
+    fun toIncludedSaleForInstallment(
+        sale: Sale,
+        installment: SaleInstallment
+    ): ContractInvoiceIncludedSale {
+        val dateFmt = SimpleDateFormat("dd/MM/yyyy", Locale("pt", "BR"))
+        val baseTitle = sale.title.ifBlank {
+            sale.items.firstOrNull()?.description?.ifBlank { null } ?: "Venda ${sale.saleNumber}"
+        }
+        val installmentLabel = "Parcela ${installment.number}/${installment.totalInstallments}"
+        return ContractInvoiceIncludedSale(
+            saleId = sale.id,
+            saleNumber = sale.saleNumber,
+            title = "$baseTitle • $installmentLabel",
+            amount = installment.amount,
+            summary = "$installmentLabel • Venc. ${dateFmt.format(Date(installment.dueDate))}",
+            installmentId = installment.id,
+            installmentNumber = installment.number,
+            totalInstallments = installment.totalInstallments
+        )
+    }
+
+    fun toAutoIncludedSalesForPeriod(
+        sale: Sale,
+        periodStartAt: Long,
+        periodEndAt: Long,
+        invoiceDueDate: Long,
+        excludedInstallmentIds: Set<Long> = emptySet()
+    ): List<ContractInvoiceIncludedSale> {
+        if (sale.isFullyPaid) return emptyList()
+        if (sale.paymentType != SalePaymentType.PARCELADO) {
+            return listOf(toIncludedSale(sale))
+        }
+        return findMatchingOpenInstallmentsForInvoice(
+            sale = sale,
+            periodStartAt = periodStartAt,
+            periodEndAt = periodEndAt,
+            invoiceDueDate = invoiceDueDate,
+            excludedInstallmentIds = excludedInstallmentIds
+        ).map { inst -> toIncludedSaleForInstallment(sale, inst) }
+    }
+
+    fun toManualIncludedSalesForInvoice(
+        sale: Sale,
+        periodStartAt: Long,
+        periodEndAt: Long,
+        invoiceDueDate: Long,
+        excludedInstallmentIds: Set<Long> = emptySet()
+    ): List<ContractInvoiceIncludedSale> {
+        if (sale.paymentType != SalePaymentType.PARCELADO || sale.installments.isEmpty()) {
+            return listOf(toIncludedSale(sale))
+        }
+        val matching = findMatchingOpenInstallmentsForInvoice(
+            sale = sale,
+            periodStartAt = periodStartAt,
+            periodEndAt = periodEndAt,
+            invoiceDueDate = invoiceDueDate,
+            excludedInstallmentIds = excludedInstallmentIds
+        )
+        if (matching.isNotEmpty()) {
+            return matching.map { inst -> toIncludedSaleForInstallment(sale, inst) }
+        }
+        val nextOpen = sale.installments
+            .filter { !it.isPaid && it.id !in excludedInstallmentIds }
+            .minByOrNull { it.dueDate }
+        return if (nextOpen != null) {
+            listOf(toIncludedSaleForInstallment(sale, nextOpen))
+        } else {
+            listOf(toIncludedSale(sale))
+        }
+    }
+
+    fun resolvePrimaryContractForClient(
+        clientId: Long,
+        clientName: String,
+        contracts: List<ClientContract>
+    ): ClientContract? {
+        val trimmedName = clientName.trim()
+        val matching = contracts.filter { c ->
+            (clientId > 0L && c.clientId > 0L && c.clientId == clientId) ||
+                (trimmedName.isNotBlank() && c.clientName.trim().equals(trimmedName, ignoreCase = true))
+        }
+        return matching.firstOrNull { it.status == ContractStatus.ATIVO } ?: matching.firstOrNull()
+    }
+
+    fun resolveAlignedBillingScheduleForSale(
+        contract: ClientContract?,
+        clientId: Long,
+        clientName: String,
+        contracts: List<ClientContract>,
+        contractInvoices: List<ContractInvoice>,
+        saleDateMillis: Long
+    ): ContractSaleBillingSchedule {
+        val resolvedContract = contract ?: resolvePrimaryContractForClient(clientId, clientName, contracts)
+        val trimmedName = clientName.trim()
+        val saleDayStart = startOfDay(saleDateMillis)
+
+        if (resolvedContract != null) {
+            val openUpcomingInvoice = contractInvoices
+                .filter { !it.isPaid && it.contractId == resolvedContract.id && startOfDay(it.dueDate) >= saleDayStart }
+                .minByOrNull { it.dueDate }
+
+            var candidate = openUpcomingInvoice?.dueDate ?: resolvedContract.nextBillingDate
+            var guard = 0
+            while (startOfDay(candidate) < saleDayStart && guard < 60) {
+                guard++
+                candidate = calculateNextCycleBillingDate(
+                    currentBillingDate = candidate,
+                    recurrence = resolvedContract.recurrence,
+                    dueDay = resolvedContract.dueDay,
+                    customIntervalValue = resolvedContract.customIntervalValue,
+                    customIntervalUnit = resolvedContract.customIntervalUnit
+                )
+            }
+            val dueDay = if (resolvedContract.recurrence == ContractRecurrence.MENSAL ||
+                resolvedContract.customIntervalUnit == ContractIntervalUnit.MESES
+            ) {
+                resolvedContract.dueDay.coerceIn(1, 31)
+            } else {
+                Calendar.getInstance().apply { timeInMillis = candidate }.get(Calendar.DAY_OF_MONTH)
+            }
+            return ContractSaleBillingSchedule(
+                firstDueDate = normalizeNineAm(candidate),
+                dueDay = dueDay,
+                contract = resolvedContract,
+                hasMonthlyInvoices = true
+            )
+        }
+
+        val clientInvoices = contractInvoices.filter { inv ->
+            (clientId > 0L && inv.clientId > 0L && inv.clientId == clientId) ||
+                (trimmedName.isNotBlank() && inv.clientName.trim().equals(trimmedName, ignoreCase = true))
+        }
+        if (clientInvoices.isEmpty()) {
+            val defaultDue = Calendar.getInstance().apply {
+                timeInMillis = saleDateMillis
+                add(Calendar.DAY_OF_MONTH, 30)
+                set(Calendar.HOUR_OF_DAY, 9)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            return ContractSaleBillingSchedule(
+                firstDueDate = defaultDue.timeInMillis,
+                dueDay = defaultDue.get(Calendar.DAY_OF_MONTH),
+                contract = null,
+                hasMonthlyInvoices = false
+            )
+        }
+
+        val openUpcomingClientInvoice = clientInvoices
+            .filter { !it.isPaid && startOfDay(it.dueDate) >= saleDayStart }
+            .minByOrNull { it.dueDate }
+        if (openUpcomingClientInvoice != null) {
+            val dueCal = Calendar.getInstance().apply { timeInMillis = openUpcomingClientInvoice.dueDate }
+            return ContractSaleBillingSchedule(
+                firstDueDate = normalizeNineAm(openUpcomingClientInvoice.dueDate),
+                dueDay = dueCal.get(Calendar.DAY_OF_MONTH),
+                contract = null,
+                hasMonthlyInvoices = true
+            )
+        }
+
+        val latestInv = clientInvoices.maxByOrNull { it.dueDate }!!
+        val dueDay = Calendar.getInstance().apply { timeInMillis = latestInv.dueDate }.get(Calendar.DAY_OF_MONTH)
+        var candidate = normalizeNineAm(latestInv.dueDate)
+        var guard = 0
+        while (startOfDay(candidate) < saleDayStart && guard < 60) {
+            guard++
+            candidate = calculateNextCycleBillingDate(
+                currentBillingDate = candidate,
+                recurrence = ContractRecurrence.MENSAL,
+                dueDay = dueDay
+            )
+        }
+        return ContractSaleBillingSchedule(
+            firstDueDate = candidate,
+            dueDay = dueDay,
+            contract = null,
+            hasMonthlyInvoices = true
+        )
+    }
+
+    fun generateContractAlignedInstallments(
+        totalAmount: Double,
+        downPayment: Double = 0.0,
+        installmentCount: Int,
+        schedule: ContractSaleBillingSchedule,
+        firstDueDateOverride: Long = schedule.firstDueDate,
+        baseId: Long = System.currentTimeMillis()
+    ): List<SaleInstallment> {
+        val contract = schedule.contract
+        if (contract == null ||
+            contract.recurrence == ContractRecurrence.MENSAL ||
+            (contract.customIntervalUnit == ContractIntervalUnit.MESES && contract.customIntervalValue.coerceAtLeast(1) == 1)
+        ) {
+            return SaleBillingHelper.generateInstallments(
+                totalAmount = totalAmount,
+                downPayment = downPayment,
+                installmentCount = installmentCount,
+                firstDueDate = firstDueDateOverride,
+                baseId = baseId,
+                preferredDueDay = schedule.dueDay
+            )
+        }
+        val safeCount = installmentCount.coerceIn(2, 36)
+        val generated = SaleBillingHelper.generateInstallments(
+            totalAmount = totalAmount,
+            downPayment = downPayment,
+            installmentCount = safeCount,
+            firstDueDate = firstDueDateOverride,
+            baseId = baseId,
+            preferredDueDay = schedule.dueDay
+        )
+        var cursorDate = normalizeNineAm(firstDueDateOverride)
+        return generated.mapIndexed { idx, inst ->
+            if (idx > 0) {
+                cursorDate = calculateNextCycleBillingDate(
+                    currentBillingDate = cursorDate,
+                    recurrence = contract.recurrence,
+                    dueDay = contract.dueDay,
+                    customIntervalValue = contract.customIntervalValue,
+                    customIntervalUnit = contract.customIntervalUnit
+                )
+            }
+            inst.copy(dueDate = cursorDate)
+        }
+    }
+
+    fun alignExistingInstallmentsToSchedule(
+        existingInstallments: List<SaleInstallment>,
+        schedule: ContractSaleBillingSchedule
+    ): List<SaleInstallment> {
+        if (existingInstallments.isEmpty()) return existingInstallments
+        val firstOpenIdx = existingInstallments.indexOfFirst { !it.isPaid }
+        if (firstOpenIdx < 0) return existingInstallments
+
+        val openCount = existingInstallments.count { !it.isPaid }
+        val referenceDates = generateContractAlignedInstallments(
+            totalAmount = 100.0 * openCount.coerceAtLeast(2),
+            downPayment = 0.0,
+            installmentCount = openCount.coerceAtLeast(2),
+            schedule = schedule
+        )
+        var openIdx = 0
+        return existingInstallments.map { inst ->
+            if (inst.isPaid) {
+                inst
+            } else {
+                val alignedDue = referenceDates.getOrNull(openIdx)?.dueDate ?: inst.dueDate
+                openIdx++
+                inst.copy(dueDate = alignedDue)
+            }
+        }
+    }
+
+    private fun normalizeNineAm(millis: Long): Long {
+        return Calendar.getInstance().apply {
+            timeInMillis = millis
+            set(Calendar.HOUR_OF_DAY, 9)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
     }
 }

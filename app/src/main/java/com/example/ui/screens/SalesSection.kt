@@ -45,6 +45,8 @@ private enum class SaleFilter(val label: String) {
 fun SalesSection(
     sales: List<Sale>,
     clients: List<Client>,
+    contracts: List<ClientContract> = emptyList(),
+    contractInvoices: List<ContractInvoice> = emptyList(),
     companyProfile: CompanyProfile,
     nextSaleNumber: String,
     externalOpenSaleId: Long? = null,
@@ -416,6 +418,8 @@ fun SalesSection(
         SaleEditDialog(
             sale = editingSale,
             clients = clients,
+            contracts = contracts,
+            contractInvoices = contractInvoices,
             nextSaleNumber = nextSaleNumber,
             onDismiss = { showEditDialog = false },
             onSave = { saved ->
@@ -614,6 +618,27 @@ private fun SaleListCard(
                         fontSize = 12.sp,
                         color = Color(0xFF64748B)
                     )
+                    if (sale.linkedContractId != null || sale.linkedContractNumber.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Surface(
+                            color = Color(0xFFEFF6FF),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = buildString {
+                                    append("Contrato")
+                                    if (sale.linkedContractNumber.isNotBlank()) append(" ${sale.linkedContractNumber}")
+                                    if (sale.linkedContractTitle.isNotBlank()) append(" • ${sale.linkedContractTitle}")
+                                },
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = BelottoBluePrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
                 Text(
                     text = currencyFormat.format(sale.totalAmount),

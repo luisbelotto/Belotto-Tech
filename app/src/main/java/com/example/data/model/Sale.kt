@@ -38,7 +38,8 @@ data class SaleInstallment(
     val paidAt: Long? = null,
     val paymentMethod: String = "",
     val dueReminderSentAt: Long? = null,
-    val overdueReminderSentAt: Long? = null
+    val overdueReminderSentAt: Long? = null,
+    val paidViaContractInvoiceId: Long? = null
 )
 
 data class Sale(
@@ -65,7 +66,11 @@ data class Sale(
     val notes: String = "",
     val saleDate: Long = System.currentTimeMillis(),
     val isCashPaid: Boolean = false,
-    val cashPaidAt: Long? = null
+    val cashPaidAt: Long? = null,
+    val linkedContractId: Long? = null,
+    val linkedContractNumber: String = "",
+    val linkedContractTitle: String = "",
+    val paidViaContractInvoiceId: Long? = null
 ) {
     val subtotalAmount: Double
         get() = items.sumOf { it.subtotal }
@@ -216,7 +221,8 @@ object SaleBillingHelper {
         downPayment: Double = 0.0,
         installmentCount: Int,
         firstDueDate: Long,
-        baseId: Long = System.currentTimeMillis()
+        baseId: Long = System.currentTimeMillis(),
+        preferredDueDay: Int? = null
     ): List<SaleInstallment> {
         val safeCount = installmentCount.coerceIn(2, 36)
         val safeDown = downPayment.coerceIn(0.0, totalAmount)
@@ -233,16 +239,18 @@ object SaleBillingHelper {
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        val desiredDay = firstCal.get(Calendar.DAY_OF_MONTH)
+        val desiredDay = (preferredDueDay ?: firstCal.get(Calendar.DAY_OF_MONTH)).coerceIn(1, 31)
 
         return (0 until safeCount).map { idx ->
             val centsForThis = baseCents + if (idx == safeCount - 1) remainderCents else 0
             val dueCal = Calendar.getInstance().apply {
                 timeInMillis = firstCal.timeInMillis
-                set(Calendar.DAY_OF_MONTH, 1)
-                add(Calendar.MONTH, idx)
-                val maxDay = getActualMaximum(Calendar.DAY_OF_MONTH)
-                set(Calendar.DAY_OF_MONTH, desiredDay.coerceAtMost(maxDay))
+                if (idx > 0) {
+                    set(Calendar.DAY_OF_MONTH, 1)
+                    add(Calendar.MONTH, idx)
+                    val maxDay = getActualMaximum(Calendar.DAY_OF_MONTH)
+                    set(Calendar.DAY_OF_MONTH, desiredDay.coerceAtMost(maxDay))
+                }
             }
             SaleInstallment(
                 id = baseId + idx + 1L,

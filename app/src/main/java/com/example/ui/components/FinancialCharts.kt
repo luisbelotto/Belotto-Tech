@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.ClientFinancialStat
+import com.example.data.model.CostCategoryStat
 import com.example.data.model.MonthlyFinancialPoint
 import com.example.data.model.OriginFinancialStat
 import com.example.data.model.PaymentOrigin
@@ -37,8 +38,9 @@ fun FinancialMonthlyReceivedBarChart(
     modifier: Modifier = Modifier
 ) {
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("pt", "BR")) }
+    val hasAnyCosts = remember(points) { points.any { it.costAmount > 0.009 } }
     val maxVal = remember(points) {
-        (points.maxOfOrNull { it.totalAmount } ?: 0.0).coerceAtLeast(100.0)
+        (points.maxOfOrNull { maxOf(it.totalAmount, it.costAmount) } ?: 0.0).coerceAtLeast(100.0)
     }
 
     Card(
@@ -62,13 +64,21 @@ fun FinancialMonthlyReceivedBarChart(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Recebimentos por Mês (Últimos 6 Meses)",
+                        text = if (hasAnyCosts) {
+                            "Recebimentos x Custos (Últimos 6 Meses)"
+                        } else {
+                            "Recebimentos por Mês (Últimos 6 Meses)"
+                        },
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp,
                         color = Color(0xFF0F172A)
                     )
                     Text(
-                        text = "Comparativo empilhado de chamados, contratos e vendas",
+                        text = if (hasAnyCosts) {
+                            "Comparativo mensal de entradas (empilhadas) e custos lançados"
+                        } else {
+                            "Comparativo empilhado de chamados, contratos e vendas"
+                        },
                         fontSize = 11.sp,
                         color = Color(0xFF64748B)
                     )
@@ -78,7 +88,7 @@ fun FinancialMonthlyReceivedBarChart(
             // Legend
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 PaymentOrigin.values().forEach { origin ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -87,12 +97,28 @@ fun FinancialMonthlyReceivedBarChart(
                                 .size(9.dp)
                                 .background(Color(origin.colorHex), CircleShape)
                         )
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = origin.label,
                             fontSize = 11.sp,
                             color = Color(0xFF475569),
                             fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+                if (hasAnyCosts) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .background(Color(0xFFDC2626), CircleShape)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Custos",
+                            fontSize = 11.sp,
+                            color = Color(0xFFDC2626),
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
@@ -126,40 +152,73 @@ fun FinancialMonthlyReceivedBarChart(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
 
-                        Box(
-                            modifier = Modifier
-                                .width(28.dp)
-                                .height(116.dp),
-                            contentAlignment = Alignment.BottomCenter
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalAlignment = Alignment.Bottom
                         ) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                drawRoundRect(
-                                    color = Color(0xFFF1F5F9),
-                                    topLeft = Offset.Zero,
-                                    size = size,
-                                    cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
-                                )
-                                val totalRatio = (point.totalAmount / maxVal).toFloat().coerceIn(0f, 1f)
-                                if (totalRatio > 0f && point.totalAmount > 0.0) {
-                                    var currentTop = size.height
-                                    val segments = listOf(
-                                        point.ticketAmount to Color(PaymentOrigin.TICKET.colorHex),
-                                        point.contractAmount to Color(PaymentOrigin.CONTRACT.colorHex),
-                                        point.saleAmount to Color(PaymentOrigin.SALE.colorHex)
+                            Box(
+                                modifier = Modifier
+                                    .width(if (hasAnyCosts) 18.dp else 28.dp)
+                                    .height(116.dp),
+                                contentAlignment = Alignment.BottomCenter
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    drawRoundRect(
+                                        color = Color(0xFFF1F5F9),
+                                        topLeft = Offset.Zero,
+                                        size = size,
+                                        cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
                                     )
-                                    segments.forEach { (segAmount, segColor) ->
-                                        if (segAmount > 0.0) {
-                                            val segHeight = ((segAmount / maxVal).toFloat() * size.height)
-                                                .coerceAtLeast(4.dp.toPx())
-                                                .coerceAtMost(currentTop)
-                                            val topY = (currentTop - segHeight).coerceAtLeast(0f)
+                                    val totalRatio = (point.totalAmount / maxVal).toFloat().coerceIn(0f, 1f)
+                                    if (totalRatio > 0f && point.totalAmount > 0.0) {
+                                        var currentTop = size.height
+                                        val segments = listOf(
+                                            point.ticketAmount to Color(PaymentOrigin.TICKET.colorHex),
+                                            point.contractAmount to Color(PaymentOrigin.CONTRACT.colorHex),
+                                            point.saleAmount to Color(PaymentOrigin.SALE.colorHex)
+                                        )
+                                        segments.forEach { (segAmount, segColor) ->
+                                            if (segAmount > 0.0) {
+                                                val segHeight = ((segAmount / maxVal).toFloat() * size.height)
+                                                    .coerceAtLeast(4.dp.toPx())
+                                                    .coerceAtMost(currentTop)
+                                                val topY = (currentTop - segHeight).coerceAtLeast(0f)
+                                                drawRoundRect(
+                                                    color = segColor,
+                                                    topLeft = Offset(0f, topY),
+                                                    size = Size(size.width, currentTop - topY),
+                                                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                                                )
+                                                currentTop = topY
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (hasAnyCosts) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(12.dp)
+                                        .height(116.dp),
+                                    contentAlignment = Alignment.BottomCenter
+                                ) {
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        drawRoundRect(
+                                            color = Color(0xFFFEE2E2),
+                                            topLeft = Offset.Zero,
+                                            size = size,
+                                            cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                                        )
+                                        val costRatio = (point.costAmount / maxVal).toFloat().coerceIn(0f, 1f)
+                                        if (costRatio > 0f && point.costAmount > 0.0) {
+                                            val h = (costRatio * size.height).coerceAtLeast(4.dp.toPx()).coerceAtMost(size.height)
                                             drawRoundRect(
-                                                color = segColor,
-                                                topLeft = Offset(0f, topY),
-                                                size = Size(size.width, currentTop - topY),
+                                                color = Color(0xFFDC2626),
+                                                topLeft = Offset(0f, size.height - h),
+                                                size = Size(size.width, h),
                                                 cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
                                             )
-                                            currentTop = topY
                                         }
                                     }
                                 }
@@ -178,6 +237,8 @@ fun FinancialMonthlyReceivedBarChart(
             }
 
             val sixMonthTotal = points.sumOf { it.totalAmount }
+            val sixMonthCosts = points.sumOf { it.costAmount }
+            val sixMonthNet = sixMonthTotal - sixMonthCosts
             HorizontalDivider(color = Color(0xFFF1F5F9))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -185,7 +246,7 @@ fun FinancialMonthlyReceivedBarChart(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Acumulado nos 6 meses:",
+                    text = "Recebido (6m):",
                     fontSize = 12.sp,
                     color = Color(0xFF64748B)
                 )
@@ -195,6 +256,25 @@ fun FinancialMonthlyReceivedBarChart(
                     fontWeight = FontWeight.Bold,
                     color = BelottoBluePrimary
                 )
+            }
+            if (hasAnyCosts) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Custos (6m) • Saldo Líq.:",
+                        fontSize = 12.sp,
+                        color = Color(0xFF64748B)
+                    )
+                    Text(
+                        text = "-${currencyFormat.format(sixMonthCosts)} • ${currencyFormat.format(sixMonthNet)}",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (sixMonthNet >= 0.0) Color(0xFF059669) else Color(0xFFDC2626)
+                    )
+                }
             }
         }
     }
@@ -531,6 +611,131 @@ fun FinancialClientsBarCard(
                         trackColor = Color(0xFFF1F5F9)
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun FinancialCostsBreakdownCard(
+    costStats: List<CostCategoryStat>,
+    totalCosts: Double,
+    totalReceived: Double,
+    netProfit: Double,
+    modifier: Modifier = Modifier
+) {
+    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("pt", "BR")) }
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("card_financial_costs_breakdown"),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, Color(0xFFFECACA))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Custos por Categoria & Resultado",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = Color(0xFF0F172A)
+                )
+                Text(
+                    text = currencyFormat.format(totalCosts),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFDC2626)
+                )
+            }
+
+            if (costStats.isEmpty() || totalCosts <= 0.009) {
+                Text(
+                    text = "Nenhum custo lançado no filtro selecionado.",
+                    fontSize = 12.sp,
+                    color = Color(0xFF64748B)
+                )
+            } else {
+                costStats.forEach { stat ->
+                    val catColor = Color(stat.category.colorHex)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .background(catColor, RoundedCornerShape(3.dp))
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "${stat.category.shortLabel} (${stat.count})",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF1E293B),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "${currencyFormat.format(stat.totalAmount)} (${String.format(Locale("pt", "BR"), "%.1f", stat.percentage)}%)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = catColor
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { (stat.percentage / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = catColor,
+                            trackColor = Color(0xFFF1F5F9)
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = Color(0xFFF1F5F9))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Resultado Líquido (Recebido - Custos)",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF475569)
+                )
+                val profitColor = if (netProfit >= 0.0) Color(0xFF059669) else Color(0xFFDC2626)
+                val marginPct = if (totalReceived > 0.009) ((netProfit / totalReceived) * 100.0) else 0.0
+                val suffix = if (totalReceived > 0.009) {
+                    " (${String.format(Locale("pt", "BR"), "%.0f", marginPct)}%)"
+                } else ""
+                Text(
+                    text = "${currencyFormat.format(netProfit)}$suffix",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = profitColor
+                )
             }
         }
     }

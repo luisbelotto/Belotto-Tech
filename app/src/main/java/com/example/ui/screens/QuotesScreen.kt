@@ -73,6 +73,7 @@ fun QuotesScreen(
     nextQuoteNumber: String,
     nextTicketNumber: String,
     nextSaleNumber: String = "#VND-1001",
+    isAdmin: Boolean = true,
     externalOpenNewQuoteSignal: Int = 0,
     onSaveQuote: (Quote) -> Unit,
     onDeleteQuote: (Long) -> Unit,
@@ -128,7 +129,11 @@ fun QuotesScreen(
                     Column {
                         Text("Orçamentos", fontWeight = FontWeight.Bold)
                         Text(
-                            text = "Propostas comerciais • converter em chamado ou venda",
+                            text = if (isAdmin) {
+                                "Propostas comerciais • converter em chamado ou venda"
+                            } else {
+                                "Propostas comerciais • converter em chamado"
+                            },
                             fontSize = 11.sp,
                             color = Color(0xFF64748B)
                         )
@@ -284,6 +289,7 @@ fun QuotesScreen(
                 items(filteredQuotes, key = { it.id }) { quote ->
                     QuoteCard(
                         quote = quote,
+                        isAdmin = isAdmin,
                         currencyFormat = currencyFormat,
                         dateFormat = dateFormat,
                         onEdit = {
@@ -431,7 +437,7 @@ fun QuotesScreen(
     // Confirm Quote -> Convert to Ticket or Sale Dialog
     if (quoteToConfirm != null) {
         val target = quoteToConfirm!!
-        var approvalTarget by remember(target.id) { mutableStateOf(QuoteApprovalTarget.TICKET) }
+        var approvalTarget by remember(target.id, isAdmin) { mutableStateOf(QuoteApprovalTarget.TICKET) }
         var startTimerNow by remember(target.id) { mutableStateOf(false) }
 
         var salePaymentType by remember(target.id) { mutableStateOf(SalePaymentType.A_VISTA) }
@@ -513,99 +519,108 @@ fun QuotesScreen(
                         }
                     }
 
-                    Text(
-                        text = "Converter orçamento aprovado em:",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        color = Color(0xFF1E293B)
-                    )
+                    if (isAdmin) {
+                        Text(
+                            text = "Converter orçamento aprovado em:",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = Color(0xFF1E293B)
+                        )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val ticketSelected = approvalTarget == QuoteApprovalTarget.TICKET
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { approvalTarget = QuoteApprovalTarget.TICKET }
-                                .testTag("option_approve_as_ticket"),
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (ticketSelected) Color(0xFFE0F2FE) else Color(0xFFF8FAFC),
-                            border = androidx.compose.foundation.BorderStroke(
-                                width = if (ticketSelected) 2.dp else 1.dp,
-                                color = if (ticketSelected) BelottoBluePrimary else Color(0xFFCBD5E1)
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            val ticketSelected = approvalTarget == QuoteApprovalTarget.TICKET
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { approvalTarget = QuoteApprovalTarget.TICKET }
+                                    .testTag("option_approve_as_ticket"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (ticketSelected) Color(0xFFE0F2FE) else Color(0xFFF8FAFC),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    width = if (ticketSelected) 2.dp else 1.dp,
+                                    color = if (ticketSelected) BelottoBluePrimary else Color(0xFFCBD5E1)
+                                )
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        Icons.Default.Build,
-                                        contentDescription = null,
-                                        tint = if (ticketSelected) BelottoBluePrimary else Color(0xFF64748B),
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            Icons.Default.Build,
+                                            contentDescription = null,
+                                            tint = if (ticketSelected) BelottoBluePrimary else Color(0xFF64748B),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Chamado (OS)",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                            color = if (ticketSelected) BelottoBluePrimary else Color(0xFF334155)
+                                        )
+                                    }
                                     Text(
-                                        text = "Chamado (OS)",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp,
-                                        color = if (ticketSelected) BelottoBluePrimary else Color(0xFF334155)
+                                        text = nextTicketNumber,
+                                        fontSize = 11.sp,
+                                        color = Color(0xFF64748B)
                                     )
                                 }
-                                Text(
-                                    text = nextTicketNumber,
-                                    fontSize = 11.sp,
-                                    color = Color(0xFF64748B)
-                                )
                             }
-                        }
 
-                        val saleSelected = approvalTarget == QuoteApprovalTarget.SALE
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { approvalTarget = QuoteApprovalTarget.SALE }
-                                .testTag("option_approve_as_sale"),
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (saleSelected) Color(0xFFD1FAE5) else Color(0xFFF8FAFC),
-                            border = androidx.compose.foundation.BorderStroke(
-                                width = if (saleSelected) 2.dp else 1.dp,
-                                color = if (saleSelected) Color(0xFF059669) else Color(0xFFCBD5E1)
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            val saleSelected = approvalTarget == QuoteApprovalTarget.SALE
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { approvalTarget = QuoteApprovalTarget.SALE }
+                                    .testTag("option_approve_as_sale"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (saleSelected) Color(0xFFD1FAE5) else Color(0xFFF8FAFC),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    width = if (saleSelected) 2.dp else 1.dp,
+                                    color = if (saleSelected) Color(0xFF059669) else Color(0xFFCBD5E1)
+                                )
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        Icons.Default.ShoppingCart,
-                                        contentDescription = null,
-                                        tint = if (saleSelected) Color(0xFF059669) else Color(0xFF64748B),
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            Icons.Default.ShoppingCart,
+                                            contentDescription = null,
+                                            tint = if (saleSelected) Color(0xFF059669) else Color(0xFF64748B),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Venda",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                            color = if (saleSelected) Color(0xFF065F46) else Color(0xFF334155)
+                                        )
+                                    }
                                     Text(
-                                        text = "Venda",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp,
-                                        color = if (saleSelected) Color(0xFF065F46) else Color(0xFF334155)
+                                        text = nextSaleNumber,
+                                        fontSize = 11.sp,
+                                        color = Color(0xFF64748B)
                                     )
                                 }
-                                Text(
-                                    text = nextSaleNumber,
-                                    fontSize = 11.sp,
-                                    color = Color(0xFF64748B)
-                                )
                             }
                         }
+                    } else {
+                        Text(
+                            text = "Converter orçamento aprovado em Chamado ($nextTicketNumber):",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = Color(0xFF1E293B)
+                        )
                     }
 
-                    if (approvalTarget == QuoteApprovalTarget.TICKET) {
+                    if (!isAdmin || approvalTarget == QuoteApprovalTarget.TICKET) {
                         Text(
                             text = "Será aberto o chamado $nextTicketNumber com todos os serviços e valores do orçamento.",
                             fontSize = 12.sp,
@@ -787,7 +802,7 @@ fun QuotesScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (approvalTarget == QuoteApprovalTarget.TICKET) {
+                        if (!isAdmin || approvalTarget == QuoteApprovalTarget.TICKET) {
                             onConfirmQuoteToTicket(target, false, startTimerNow)
                         } else {
                             onConfirmQuoteToSale(
@@ -807,14 +822,14 @@ fun QuotesScreen(
                         quoteToConfirm = null
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (approvalTarget == QuoteApprovalTarget.SALE) Color(0xFF059669) else BelottoBluePrimary
+                        containerColor = if (isAdmin && approvalTarget == QuoteApprovalTarget.SALE) Color(0xFF059669) else BelottoBluePrimary
                     ),
                     modifier = Modifier.testTag("button_confirm_convert_quote")
                 ) {
                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (approvalTarget == QuoteApprovalTarget.SALE) "Aprovar e Gerar Venda" else "Aprovar e Abrir Chamado",
+                        text = if (isAdmin && approvalTarget == QuoteApprovalTarget.SALE) "Aprovar e Gerar Venda" else "Aprovar e Abrir Chamado",
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -948,6 +963,7 @@ private fun QuoteSummaryCard(
 @Composable
 private fun QuoteCard(
     quote: Quote,
+    isAdmin: Boolean = true,
     currencyFormat: NumberFormat,
     dateFormat: SimpleDateFormat,
     onEdit: () -> Unit,
@@ -1136,19 +1152,34 @@ private fun QuoteCard(
                         Text("Abrir ${quote.convertedTicketNumber ?: "Chamado"}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 } else if (quote.convertedSaleId != null) {
-                    Button(
-                        onClick = { onOpenSale(quote.convertedSaleId) },
-                        modifier = Modifier
-                            .weight(1.3f)
-                            .heightIn(min = 44.dp)
-                            .testTag("button_open_converted_sale_${quote.id}"),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F766E)),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Default.ShoppingCart, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text("Abrir ${quote.convertedSaleNumber ?: "Venda"}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    if (isAdmin) {
+                        Button(
+                            onClick = { onOpenSale(quote.convertedSaleId) },
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .heightIn(min = 44.dp)
+                                .testTag("button_open_converted_sale_${quote.id}"),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0F766E)),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.ShoppingCart, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Abrir ${quote.convertedSaleNumber ?: "Venda"}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Surface(
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .heightIn(min = 44.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFFF1F5F9),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFCBD5E1))
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                                Text("Convertido em Venda", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF475569))
+                            }
+                        }
                     }
                 } else if (quote.status != QuoteStatus.RECUSADO) {
                     Button(

@@ -47,14 +47,14 @@ object PhotoHelper {
             // Compress or optimize bitmap slightly to preserve space
             val bitmap = BitmapFactory.decodeFile(targetFile.absolutePath)
             if (bitmap != null) {
-                val maxDim = 1280
+                val maxDim = 1600
                 val ratio = Math.min(maxDim.toFloat() / bitmap.width, maxDim.toFloat() / bitmap.height)
                 if (ratio < 1.0f) {
                     val width = (bitmap.width * ratio).toInt().coerceAtLeast(1)
                     val height = (bitmap.height * ratio).toInt().coerceAtLeast(1)
                     val scaled = Bitmap.createScaledBitmap(bitmap, width, height, true)
                     FileOutputStream(targetFile).use { out ->
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
                     }
                     if (scaled != bitmap) scaled.recycle()
                 }
@@ -77,7 +77,7 @@ object PhotoHelper {
                 BitmapFactory.decodeStream(input)
             } ?: return null
 
-            val maxDim = 512
+            val maxDim = 768
             val maxCurrentDim = maxOf(decoded.width, decoded.height)
             val finalBitmap = if (maxCurrentDim > maxDim && maxCurrentDim > 0) {
                 val ratio = maxDim.toFloat() / maxCurrentDim.toFloat()

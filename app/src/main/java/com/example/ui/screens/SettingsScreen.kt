@@ -35,6 +35,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.example.data.cloud.CloudSessionState
+import com.example.data.cloud.WorkspaceJoinRequest
 import com.example.ui.viewmodel.MainViewModel
 import com.example.util.AppAuthMode
 import com.example.util.AppSecurityManager
@@ -47,6 +49,9 @@ import com.example.util.GoogleDriveBackupHelper
 fun SettingsScreen(
     companyProfile: CompanyProfile,
     viewModel: MainViewModel,
+    isAdmin: Boolean = true,
+    cloudSessionState: CloudSessionState? = null,
+    pendingJoinRequests: List<WorkspaceJoinRequest> = emptyList(),
     onSaveProfile: (CompanyProfile) -> Unit,
     onLockNow: () -> Unit = {}
 ) {
@@ -112,6 +117,47 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // Team Cloud Sync & Permissions Card
+            if (cloudSessionState is CloudSessionState.Ready) {
+                TeamManagementSettingsCard(
+                    readyState = cloudSessionState,
+                    currentUserUid = viewModel.currentUserId,
+                    currentUserEmail = viewModel.currentUserEmail,
+                    pendingRequests = pendingJoinRequests,
+                    onCopyInviteCode = {
+                        Toast.makeText(context, "Código copiado!", Toast.LENGTH_SHORT).show()
+                    },
+                    onRegenerateInviteCode = {
+                        viewModel.regenerateInviteCode { _, msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    onApproveRequest = { req ->
+                        viewModel.approveJoinRequest(req) { _, msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    onRejectRequest = { requesterUid ->
+                        viewModel.rejectJoinRequest(requesterUid) { _, msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onChangeMemberRole = { targetUid, role ->
+                        viewModel.updateMemberRole(targetUid, role) { _, msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onRemoveMember = { targetUid ->
+                        viewModel.removeTeamMember(targetUid) { _, msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onSignOut = {
+                        viewModel.signOutCloud(context)
+                    }
+                )
+            }
+
             // Logo Branding Card
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -134,10 +180,14 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Identidade Visual Oficial Configurada",
+                        text = if (isAdmin) {
+                            "Identidade Visual Oficial Configurada"
+                        } else {
+                            "Identidade Visual Protegida • Alteração exclusiva do Administrador"
+                        },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = BelottoBluePrimary
+                        color = if (isAdmin) BelottoBluePrimary else Color(0xFF64748B)
                     )
                 }
             }
@@ -464,7 +514,8 @@ fun SettingsScreen(
                 )
             }
 
-            // Backup & Restore Section (User requirement: fazer e restaurar o backup do app)
+            // Backup & Restore Section (Admin only)
+            if (isAdmin) {
             var showRestoreConfirmDialog by remember { mutableStateOf<String?>(null) }
             var backupFilesList by remember { mutableStateOf(viewModel.getLocalBackupFiles()) }
 
@@ -1020,7 +1071,9 @@ fun SettingsScreen(
                 )
             }
 
-            // Company Profile Form Card
+            } // end isAdmin Backup & Restore section
+
+            // Company Profile Card (Editable for Admin, Read-Only Public Info for Team Members)
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = Color.White),
@@ -1033,143 +1086,186 @@ fun SettingsScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "Dados da Empresa & Faturamento",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF1E293B)
-                    )
+                    if (isAdmin) {
+                        Text(
+                            text = "Dados da Empresa & Faturamento",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1E293B)
+                        )
 
-                    OutlinedTextField(
-                        value = companyName,
-                        onValueChange = { companyName = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Nome da Empresa") },
-                        singleLine = true
-                    )
-
-                    OutlinedTextField(
-                        value = technicianName,
-                        onValueChange = { technicianName = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Nome do Técnico Responsável") },
-                        singleLine = true
-                    )
-
-                    OutlinedTextField(
-                        value = document,
-                        onValueChange = { document = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("CNPJ / CPF") },
-                        singleLine = true
-                    )
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
-                            value = phone,
-                            onValueChange = { phone = it },
-                            modifier = Modifier.weight(1f),
-                            label = { Text("Telefone / WhatsApp") },
+                            value = companyName,
+                            onValueChange = { companyName = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Nome da Empresa") },
                             singleLine = true
                         )
+
                         OutlinedTextField(
-                            value = defaultRate,
-                            onValueChange = { defaultRate = it },
-                            modifier = Modifier.weight(1f),
-                            label = { Text("Valor/Hora Padrão (R$)") },
+                            value = technicianName,
+                            onValueChange = { technicianName = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Nome do Técnico Responsável") },
                             singleLine = true
                         )
-                    }
 
-                    OutlinedTextField(
-                        value = email,
-                        onValueChange = { email = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("E-mail Profissional") },
-                        singleLine = true
-                    )
-
-                    OutlinedTextField(
-                        value = address,
-                        onValueChange = { address = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Endereço Completo") },
-                        singleLine = true
-                    )
-
-                    OutlinedTextField(
-                        value = website,
-                        onValueChange = { website = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Site Oficial (Rodapé dos PDFs e E-mails)") },
-                        singleLine = true
-                    )
-
-                    Text("Dados de Pagamento (PIX)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = BelottoBlueDark)
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
-                            value = pixKey,
-                            onValueChange = { pixKey = it },
-                            modifier = Modifier.weight(1.5f),
-                            label = { Text("Chave PIX") },
+                            value = document,
+                            onValueChange = { document = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("CNPJ / CPF") },
                             singleLine = true
                         )
-                        OutlinedTextField(
-                            value = pixKeyType,
-                            onValueChange = { pixKeyType = it },
-                            modifier = Modifier.weight(1f),
-                            label = { Text("Tipo (E-mail, CNPJ...)") },
-                            singleLine = true
-                        )
-                    }
 
-                    OutlinedTextField(
-                        value = bankInfo,
-                        onValueChange = { bankInfo = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Informações Bancárias (Opcional)") },
-                        singleLine = true
-                    )
-
-                    OutlinedTextField(
-                        value = invoiceNotes,
-                        onValueChange = { invoiceNotes = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Observações da Fatura (Garantia, etc.)") },
-                        minLines = 2
-                    )
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    Button(
-                        onClick = {
-                            val updated = companyProfile.copy(
-                                companyName = companyName.trim(),
-                                technicianName = technicianName.trim(),
-                                document = document.trim(),
-                                phone = phone.trim(),
-                                email = email.trim(),
-                                address = address.trim(),
-                                defaultHourlyRate = defaultRate.toDoubleOrNull() ?: 120.0,
-                                pixKey = pixKey.trim(),
-                                pixKeyType = pixKeyType.trim(),
-                                bankInfo = bankInfo.trim(),
-                                invoiceNotes = invoiceNotes.trim(),
-                                website = website.trim()
-                                    .replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
-                                    .ifBlank { "www.belottoinfo.com.br" }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = phone,
+                                onValueChange = { phone = it },
+                                modifier = Modifier.weight(1f),
+                                label = { Text("Telefone / WhatsApp") },
+                                singleLine = true
                             )
-                            onSaveProfile(updated)
-                            Toast.makeText(context, "Configurações salvas!", Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = BelottoBluePrimary),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Icon(Icons.Default.Check, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Salvar Informações")
+                            OutlinedTextField(
+                                value = defaultRate,
+                                onValueChange = { defaultRate = it },
+                                modifier = Modifier.weight(1f),
+                                label = { Text("Valor/Hora Padrão (R$)") },
+                                singleLine = true
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = email,
+                            onValueChange = { email = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("E-mail Profissional") },
+                            singleLine = true
+                        )
+
+                        OutlinedTextField(
+                            value = address,
+                            onValueChange = { address = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Endereço Completo") },
+                            singleLine = true
+                        )
+
+                        OutlinedTextField(
+                            value = website,
+                            onValueChange = { website = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Site Oficial (Rodapé dos PDFs e E-mails)") },
+                            singleLine = true
+                        )
+
+                        Text("Dados de Pagamento (PIX)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = BelottoBlueDark)
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = pixKey,
+                                onValueChange = { pixKey = it },
+                                modifier = Modifier.weight(1.5f),
+                                label = { Text("Chave PIX") },
+                                singleLine = true
+                            )
+                            OutlinedTextField(
+                                value = pixKeyType,
+                                onValueChange = { pixKeyType = it },
+                                modifier = Modifier.weight(1f),
+                                label = { Text("Tipo (E-mail, CNPJ...)") },
+                                singleLine = true
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = bankInfo,
+                            onValueChange = { bankInfo = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Informações Bancárias (Opcional)") },
+                            singleLine = true
+                        )
+
+                        OutlinedTextField(
+                            value = invoiceNotes,
+                            onValueChange = { invoiceNotes = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Observações da Fatura (Garantia, etc.)") },
+                            minLines = 2
+                        )
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Button(
+                            onClick = {
+                                val updated = companyProfile.copy(
+                                    companyName = companyName.trim(),
+                                    technicianName = technicianName.trim(),
+                                    document = document.trim(),
+                                    phone = phone.trim(),
+                                    email = email.trim(),
+                                    address = address.trim(),
+                                    defaultHourlyRate = defaultRate.toDoubleOrNull() ?: 120.0,
+                                    pixKey = pixKey.trim(),
+                                    pixKeyType = pixKeyType.trim(),
+                                    bankInfo = bankInfo.trim(),
+                                    invoiceNotes = invoiceNotes.trim(),
+                                    website = website.trim()
+                                        .replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+                                        .ifBlank { "www.belottoinfo.com.br" }
+                                )
+                                onSaveProfile(updated)
+                                Toast.makeText(context, "Configurações salvas!", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = BelottoBluePrimary),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Salvar Informações")
+                        }
+                    } else {
+                        Text(
+                            text = "Dados da Empresa",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1E293B)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFFF8FAFC),
+                            border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Logotipo e dados da empresa protegidos • alteração exclusiva do Administrador",
+                                fontSize = 12.sp,
+                                color = Color(0xFF475569),
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                        if (companyProfile.companyName.isNotBlank()) {
+                            Text("Empresa: ${companyProfile.companyName}", fontSize = 13.sp, color = Color(0xFF334155))
+                        }
+                        if (companyProfile.technicianName.isNotBlank()) {
+                            Text("Responsável: ${companyProfile.technicianName}", fontSize = 13.sp, color = Color(0xFF334155))
+                        }
+                        if (companyProfile.document.isNotBlank()) {
+                            Text("CNPJ/CPF: ${companyProfile.document}", fontSize = 13.sp, color = Color(0xFF334155))
+                        }
+                        if (companyProfile.phone.isNotBlank()) {
+                            Text("Telefone: ${companyProfile.phone}", fontSize = 13.sp, color = Color(0xFF334155))
+                        }
+                        if (companyProfile.email.isNotBlank()) {
+                            Text("E-mail: ${companyProfile.email}", fontSize = 13.sp, color = Color(0xFF334155))
+                        }
+                        if (companyProfile.address.isNotBlank()) {
+                            Text("Endereço: ${companyProfile.address}", fontSize = 13.sp, color = Color(0xFF334155))
+                        }
+                        if (companyProfile.website.isNotBlank()) {
+                            Text("Site: ${companyProfile.website}", fontSize = 13.sp, color = Color(0xFF334155))
+                        }
                     }
                 }
             }

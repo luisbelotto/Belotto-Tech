@@ -58,6 +58,7 @@ fun ClientsScreen(
     clients: List<Client>,
     onSaveClient: (Client) -> Unit,
     onDeleteClient: (Long) -> Unit,
+    isAdmin: Boolean = true,
     tickets: List<Ticket> = emptyList(),
     sales: List<Sale> = emptyList(),
     contracts: List<ClientContract> = emptyList(),
@@ -99,7 +100,13 @@ fun ClientsScreen(
     var receiptDialogInvoice by remember { mutableStateOf<ContractInvoice?>(null) }
     var overdueAlertDialogInvoice by remember { mutableStateOf<ContractInvoice?>(null) }
 
-    BackHandler(enabled = activeSection == ClientsMainSection.CONTRACTS) {
+    LaunchedEffect(isAdmin) {
+        if (!isAdmin && activeSection != ClientsMainSection.CLIENTS) {
+            activeSection = ClientsMainSection.CLIENTS
+        }
+    }
+
+    BackHandler(enabled = isAdmin && activeSection == ClientsMainSection.CONTRACTS) {
         activeSection = ClientsMainSection.CLIENTS
     }
 
@@ -168,36 +175,38 @@ fun ClientsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Top Section Switcher: Clientes vs Contratos Fixos
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ClientsMainSection.entries.forEach { section ->
-                    val selected = activeSection == section
-                    val label = if (section == ClientsMainSection.CONTRACTS && openContractInvoicesCount > 0) {
-                        "${section.label} ($openContractInvoicesCount)"
-                    } else {
-                        section.label
-                    }
-                    FilterChip(
-                        selected = selected,
-                        onClick = { activeSection = section },
-                        label = {
-                            Text(
-                                text = label,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 13.sp
+            // Top Section Switcher: Clientes vs Contratos Fixos (Admin only)
+            if (isAdmin) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ClientsMainSection.entries.forEach { section ->
+                        val selected = activeSection == section
+                        val label = if (section == ClientsMainSection.CONTRACTS && openContractInvoicesCount > 0) {
+                            "${section.label} ($openContractInvoicesCount)"
+                        } else {
+                            section.label
+                        }
+                        FilterChip(
+                            selected = selected,
+                            onClick = { activeSection = section },
+                            label = {
+                                Text(
+                                    text = label,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 13.sp
+                                )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("chip_clients_section_${section.name.lowercase()}"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = BelottoBluePrimary,
+                                selectedLabelColor = Color.White
                             )
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("chip_clients_section_${section.name.lowercase()}"),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = BelottoBluePrimary,
-                            selectedLabelColor = Color.White
                         )
-                    )
+                    }
                 }
             }
 
@@ -281,7 +290,7 @@ fun ClientsScreen(
                                         color = Color(0xFF1E293B),
                                         modifier = Modifier.weight(1f)
                                     )
-                                    if (client.customHourlyRate != null) {
+                                    if (isAdmin && client.customHourlyRate != null) {
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
                                             color = BelottoCyanLight
@@ -327,53 +336,55 @@ fun ClientsScreen(
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (clientContracts.isNotEmpty()) {
-                                        val firstContract = clientContracts.first()
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = StatusCompleted.copy(alpha = 0.14f),
-                                            modifier = Modifier.clickable {
-                                                activeSection = ClientsMainSection.CONTRACTS
-                                                searchQuery = client.name
+                                if (isAdmin) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (clientContracts.isNotEmpty()) {
+                                            val firstContract = clientContracts.first()
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = StatusCompleted.copy(alpha = 0.14f),
+                                                modifier = Modifier.clickable {
+                                                    activeSection = ClientsMainSection.CONTRACTS
+                                                    searchQuery = client.name
+                                                }
+                                            ) {
+                                                Text(
+                                                    text = "Contrato Fixo: ${firstContract.recurrenceSummary} • ${currencyFormat.format(clientContracts.sumOf { it.amount })}",
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = Color(0xFF047857)
+                                                )
                                             }
+                                        } else {
+                                            Spacer(modifier = Modifier.width(1.dp))
+                                        }
+
+                                        TextButton(
+                                            onClick = {
+                                                editingContract = clientContracts.firstOrNull()
+                                                preselectedContractClient = client
+                                                showContractDialog = true
+                                            },
+                                            modifier = Modifier.testTag("button_client_contract_${client.id}")
                                         ) {
+                                            Icon(
+                                                Icons.Default.DateRange,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
                                             Text(
-                                                text = "Contrato Fixo: ${firstContract.recurrenceSummary} • ${currencyFormat.format(clientContracts.sumOf { it.amount })}",
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = Color(0xFF047857)
+                                                if (clientContracts.isNotEmpty()) "Ver Contrato" else "+ Contrato Fixo",
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold
                                             )
                                         }
-                                    } else {
-                                        Spacer(modifier = Modifier.width(1.dp))
-                                    }
-
-                                    TextButton(
-                                        onClick = {
-                                            editingContract = clientContracts.firstOrNull()
-                                            preselectedContractClient = client
-                                            showContractDialog = true
-                                        },
-                                        modifier = Modifier.testTag("button_client_contract_${client.id}")
-                                    ) {
-                                        Icon(
-                                            Icons.Default.DateRange,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            if (clientContracts.isNotEmpty()) "Ver Contrato" else "+ Contrato Fixo",
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
                                     }
                                 }
                             }
@@ -426,6 +437,7 @@ fun ClientsScreen(
     if (showDialog) {
         ClientDialog(
             client = editingClient,
+            isAdmin = isAdmin,
             onDismiss = { showDialog = false },
             onSave = { saved ->
                 onSaveClient(saved)
@@ -438,7 +450,7 @@ fun ClientsScreen(
         )
     }
 
-    if (showContractDialog) {
+    if (isAdmin && showContractDialog) {
         ContractEditDialog(
             contract = editingContract,
             clients = clients,
@@ -460,6 +472,7 @@ fun ClientsScreen(
         GenerateContractInvoiceDialog(
             contract = targetContract,
             sales = sales,
+            contractInvoices = contractInvoices,
             onDismiss = { generateInvoiceTargetContract = null },
             onConfirm = { advanceCycle, customAmount, customRef, customDueDate, includedSales ->
                 generateInvoiceTargetContract = null
@@ -546,6 +559,7 @@ fun ClientsScreen(
 @Composable
 private fun ClientDialog(
     client: Client?,
+    isAdmin: Boolean = true,
     onDismiss: () -> Unit,
     onSave: (Client) -> Unit,
     onDelete: (Long) -> Unit
@@ -709,13 +723,15 @@ private fun ClientDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = customRate,
-                    onValueChange = { customRate = it },
-                    label = { Text("Valor/Hora Personalizado (R$)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                if (isAdmin) {
+                    OutlinedTextField(
+                        value = customRate,
+                        onValueChange = { customRate = it },
+                        label = { Text("Valor/Hora Personalizado (R$)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = Color(0xFFE2E8F0))
 
@@ -820,7 +836,7 @@ private fun ClientDialog(
                             email = email.trim(),
                             address = address.trim(),
                             branches = finalBranches,
-                            customHourlyRate = customRate.toDoubleOrNull(),
+                            customHourlyRate = if (isAdmin) customRate.toDoubleOrNull() else client?.customHourlyRate,
                             notes = notes.trim(),
                             createdAt = client?.createdAt ?: System.currentTimeMillis(),
                             logoFilePath = logoFilePath?.takeIf { it.isNotBlank() }

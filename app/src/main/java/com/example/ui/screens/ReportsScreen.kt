@@ -95,7 +95,8 @@ internal fun filterTicketsByPayment(
 fun ReportsScreen(
     tickets: List<Ticket>,
     clients: List<Client> = emptyList(),
-    companyProfile: CompanyProfile
+    companyProfile: CompanyProfile,
+    isAdmin: Boolean = true
 ) {
     val context = LocalContext.current
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale("pt", "BR")) }
@@ -113,6 +114,9 @@ fun ReportsScreen(
     var showExportDialog by remember { mutableStateOf(false) }
     var showMonthPickerDialog by remember { mutableStateOf(false) }
     var expandedClientDropdown by remember { mutableStateOf(false) }
+
+    val effectiveHideValues = if (!isAdmin) true else hideValues
+    val effectivePaymentFilter = if (!isAdmin) ReportPaymentFilter.ALL else paymentFilter
 
     val selectedClient = clients.firstOrNull { it.id == selectedClientId }
     val availableBranches = remember(selectedClient, tickets) {
@@ -142,12 +146,12 @@ fun ReportsScreen(
     val exportPeriodLabel = buildString {
         append(periodDisplayLabel)
         if (selectedClient != null && selectedBranch != null) append(" • Loja/Filial: $selectedBranch")
-        when (paymentFilter) {
+        when (effectivePaymentFilter) {
             ReportPaymentFilter.OPEN_INVOICES -> append(" • Faturas em Aberto")
             ReportPaymentFilter.PAID -> append(" • Pagos")
             ReportPaymentFilter.ALL -> Unit
         }
-        if (hideValues) append(" • Sem valores")
+        if (effectiveHideValues) append(" • Sem valores")
     }
 
     val periodAndClientFiltered = tickets.filter { ticket ->
@@ -172,7 +176,7 @@ fun ReportsScreen(
 
     val openInvoicesCount = periodAndClientFiltered.count { it.hasOpenInvoice }
     val paidInvoicesCount = periodAndClientFiltered.count { isTicketPaidInvoice(it) }
-    val filtered = filterTicketsByPayment(periodAndClientFiltered, paymentFilter)
+    val filtered = filterTicketsByPayment(periodAndClientFiltered, effectivePaymentFilter)
     val hasBranchesInFiltered = remember(filtered) { aggregateTicketsByBranch(filtered).isNotEmpty() }
 
     val totalHoursSeconds = filtered.sumOf { it.workedSeconds }
@@ -351,101 +355,120 @@ fun ReportsScreen(
                         }
                     }
 
-                    // Open Invoices & Paid Filter Chips
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = paymentFilter == ReportPaymentFilter.OPEN_INVOICES,
-                            onClick = {
-                                paymentFilter = if (paymentFilter == ReportPaymentFilter.OPEN_INVOICES) {
-                                    ReportPaymentFilter.ALL
-                                } else {
-                                    ReportPaymentFilter.OPEN_INVOICES
-                                }
-                            },
-                            modifier = Modifier.testTag("filter_open_invoices"),
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.Warning,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = if (paymentFilter == ReportPaymentFilter.OPEN_INVOICES) Color(0xFFB45309) else Color(0xFFD97706)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    "Somente Faturas em Aberto ($openInvoicesCount)",
-                                    fontSize = 12.sp,
-                                    fontWeight = if (paymentFilter == ReportPaymentFilter.OPEN_INVOICES) FontWeight.Bold else FontWeight.Medium
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = Color(0xFFFEF3C7),
-                                selectedLabelColor = Color(0xFFB45309)
-                            )
-                        )
-
-                        FilterChip(
-                            selected = paymentFilter == ReportPaymentFilter.PAID,
-                            onClick = {
-                                paymentFilter = if (paymentFilter == ReportPaymentFilter.PAID) {
-                                    ReportPaymentFilter.ALL
-                                } else {
-                                    ReportPaymentFilter.PAID
-                                }
-                            },
-                            modifier = Modifier.testTag("filter_paid_invoices"),
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.CheckCircle,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = if (paymentFilter == ReportPaymentFilter.PAID) Color(0xFF047857) else Color(0xFF10B981)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    "Pagos ($paidInvoicesCount)",
-                                    fontSize = 12.sp,
-                                    fontWeight = if (paymentFilter == ReportPaymentFilter.PAID) FontWeight.Bold else FontWeight.Medium
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = Color(0xFFD1FAE5),
-                                selectedLabelColor = Color(0xFF047857)
-                            )
-                        )
-
-                        FilterChip(
-                            selected = hideValues,
-                            onClick = { hideValues = !hideValues },
-                            modifier = Modifier.testTag("filter_hide_values"),
-                            leadingIcon = {
-                                if (hideValues) {
+                    // Open Invoices & Paid Filter Chips (Admin only; Members see attendance-only badge)
+                    if (isAdmin) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = paymentFilter == ReportPaymentFilter.OPEN_INVOICES,
+                                onClick = {
+                                    paymentFilter = if (paymentFilter == ReportPaymentFilter.OPEN_INVOICES) {
+                                        ReportPaymentFilter.ALL
+                                    } else {
+                                        ReportPaymentFilter.OPEN_INVOICES
+                                    }
+                                },
+                                modifier = Modifier.testTag("filter_open_invoices"),
+                                leadingIcon = {
                                     Icon(
-                                        Icons.Default.Check,
+                                        Icons.Default.Warning,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp),
-                                        tint = BelottoBluePrimary
+                                        tint = if (paymentFilter == ReportPaymentFilter.OPEN_INVOICES) Color(0xFFB45309) else Color(0xFFD97706)
                                     )
-                                }
-                            },
-                            label = {
-                                Text(
-                                    "Sem valores",
-                                    fontSize = 12.sp,
-                                    fontWeight = if (hideValues) FontWeight.Bold else FontWeight.Medium
+                                },
+                                label = {
+                                    Text(
+                                        "Somente Faturas em Aberto ($openInvoicesCount)",
+                                        fontSize = 12.sp,
+                                        fontWeight = if (paymentFilter == ReportPaymentFilter.OPEN_INVOICES) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = Color(0xFFFEF3C7),
+                                    selectedLabelColor = Color(0xFFB45309)
                                 )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = BelottoCyanLight,
-                                selectedLabelColor = BelottoBluePrimary
                             )
-                        )
+
+                            FilterChip(
+                                selected = paymentFilter == ReportPaymentFilter.PAID,
+                                onClick = {
+                                    paymentFilter = if (paymentFilter == ReportPaymentFilter.PAID) {
+                                        ReportPaymentFilter.ALL
+                                    } else {
+                                        ReportPaymentFilter.PAID
+                                    }
+                                },
+                                modifier = Modifier.testTag("filter_paid_invoices"),
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = if (paymentFilter == ReportPaymentFilter.PAID) Color(0xFF047857) else Color(0xFF10B981)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        "Pagos ($paidInvoicesCount)",
+                                        fontSize = 12.sp,
+                                        fontWeight = if (paymentFilter == ReportPaymentFilter.PAID) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = Color(0xFFD1FAE5),
+                                    selectedLabelColor = Color(0xFF047857)
+                                )
+                            )
+
+                            FilterChip(
+                                selected = hideValues,
+                                onClick = { hideValues = !hideValues },
+                                modifier = Modifier.testTag("filter_hide_values"),
+                                leadingIcon = {
+                                    if (hideValues) {
+                                        Icon(
+                                            Icons.Default.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = BelottoBluePrimary
+                                        )
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        "Sem valores",
+                                        fontSize = 12.sp,
+                                        fontWeight = if (hideValues) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = BelottoCyanLight,
+                                    selectedLabelColor = BelottoBluePrimary
+                                )
+                            )
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = BelottoCyanLight,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFBAE6FD)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("banner_reports_member_no_values")
+                        ) {
+                            Text(
+                                text = "Modo Equipe • Somente relatórios de atendimento (sem valores)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = BelottoBluePrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
                     }
 
                     // Client Selection (inline expandable card, avoids PopupWindow transaction issues)
@@ -756,7 +779,7 @@ fun ReportsScreen(
             // KPI Cards
             item {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (!hideValues) {
+                    if (!effectiveHideValues) {
                         Card(
                             modifier = Modifier.weight(1f),
                             colors = CardDefaults.cardColors(containerColor = Color.White),
@@ -765,7 +788,7 @@ fun ReportsScreen(
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {
                                 Text(
-                                    text = when (paymentFilter) {
+                                    text = when (effectivePaymentFilter) {
                                         ReportPaymentFilter.OPEN_INVOICES -> "Total em Aberto"
                                         ReportPaymentFilter.PAID -> "Total Pago"
                                         ReportPaymentFilter.ALL -> "Total Faturado"
@@ -777,7 +800,7 @@ fun ReportsScreen(
                                     text = currencyFormat.format(totalRevenue),
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = when (paymentFilter) {
+                                    color = when (effectivePaymentFilter) {
                                         ReportPaymentFilter.OPEN_INVOICES -> Color(0xFFB45309)
                                         ReportPaymentFilter.PAID -> Color(0xFF047857)
                                         ReportPaymentFilter.ALL -> BelottoBluePrimary
@@ -819,7 +842,7 @@ fun ReportsScreen(
                 item {
                     ProblemTypeChartsSection(
                         tickets = filtered,
-                        includeValues = !hideValues,
+                        includeValues = !effectiveHideValues,
                         onExportProblemTypePdf = {
                             val ok = ExportHelper.shareProblemTypeChartReport(
                                 context = context,
@@ -827,7 +850,7 @@ fun ReportsScreen(
                                 client = selectedClient,
                                 periodLabel = exportPeriodLabel,
                                 company = companyProfile,
-                                includeValues = !hideValues
+                                includeValues = !effectiveHideValues
                             )
                             if (!ok) {
                                 Toast.makeText(
@@ -858,7 +881,7 @@ fun ReportsScreen(
                     item {
                         BranchAttendanceChartCard(
                             tickets = filtered,
-                            includeValues = !hideValues
+                            includeValues = !effectiveHideValues
                         )
                     }
                 }
@@ -875,13 +898,13 @@ fun ReportsScreen(
                         shape = RoundedCornerShape(12.dp),
                         border = androidx.compose.foundation.BorderStroke(
                             width = 1.dp,
-                            color = if (ticket.hasOpenInvoice) Color(0xFFF59E0B) else Color(0xFFE2E8F0)
+                            color = if (isAdmin && ticket.hasOpenInvoice) Color(0xFFF59E0B) else Color(0xFFE2E8F0)
                         )
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("${ticket.ticketNumber} • ${ticket.clientName}", fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                                if (!hideValues) {
+                                if (!effectiveHideValues) {
                                     Text(
                                         currencyFormat.format(ticket.totalAmount),
                                         fontWeight = FontWeight.Bold,
@@ -901,31 +924,33 @@ fun ReportsScreen(
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("Duração: ${ticket.formattedDuration}", fontSize = 11.sp, color = Color(0xFF94A3B8))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    if (ticket.hasOpenInvoice) {
-                                        Surface(
-                                            shape = RoundedCornerShape(4.dp),
-                                            color = Color(0xFFFEF3C7)
-                                        ) {
-                                            Text(
-                                                text = "Fatura em aberto",
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color(0xFFB45309)
-                                            )
-                                        }
-                                    } else if (isTicketPaidInvoice(ticket)) {
-                                        Surface(
-                                            shape = RoundedCornerShape(4.dp),
-                                            color = Color(0xFFD1FAE5)
-                                        ) {
-                                            Text(
-                                                text = "Pago",
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color(0xFF047857)
-                                            )
+                                    if (isAdmin) {
+                                        if (ticket.hasOpenInvoice) {
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = Color(0xFFFEF3C7)
+                                            ) {
+                                                Text(
+                                                    text = "Fatura em aberto",
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFFB45309)
+                                                )
+                                            }
+                                        } else if (isTicketPaidInvoice(ticket)) {
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = Color(0xFFD1FAE5)
+                                            ) {
+                                                Text(
+                                                    text = "Pago",
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFF047857)
+                                                )
+                                            }
                                         }
                                     }
                                     Text(dateFormat.format(Date(ticket.createdAt)), fontSize = 11.sp, color = Color(0xFF94A3B8))
@@ -961,41 +986,50 @@ fun ReportsScreen(
                         color = Color(0xFF475569)
                     )
 
-                    Surface(
-                        onClick = { hideValues = !hideValues },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (hideValues) Color(0xFFF0F9FF) else Color(0xFFF8FAFC),
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            if (hideValues) BelottoBluePrimary else Color(0xFFE2E8F0)
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                    if (isAdmin) {
+                        Surface(
+                            onClick = { hideValues = !hideValues },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (hideValues) Color(0xFFF0F9FF) else Color(0xFFF8FAFC),
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                if (hideValues) BelottoBluePrimary else Color(0xFFE2E8F0)
+                            )
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Gerar relatório sem valores",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    color = Color(0xFF0F172A)
-                                )
-                                Text(
-                                    text = "Ocultar valores monetários (R$) no PDF",
-                                    fontSize = 11.sp,
-                                    color = Color(0xFF64748B)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Gerar relatório sem valores",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = Color(0xFF0F172A)
+                                    )
+                                    Text(
+                                        text = "Ocultar valores monetários (R$) no PDF",
+                                        fontSize = 11.sp,
+                                        color = Color(0xFF64748B)
+                                    )
+                                }
+                                Switch(
+                                    checked = hideValues,
+                                    onCheckedChange = { hideValues = it },
+                                    modifier = Modifier.testTag("switch_export_without_values")
                                 )
                             }
-                            Switch(
-                                checked = hideValues,
-                                onCheckedChange = { hideValues = it },
-                                modifier = Modifier.testTag("switch_export_without_values")
-                            )
                         }
+                    } else {
+                        Text(
+                            text = "Perfil Equipe: os relatórios em PDF serão gerados exclusivamente sem valores monetários.",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = BelottoBluePrimary
+                        )
                     }
 
                     Card(
@@ -1007,7 +1041,7 @@ fun ReportsScreen(
                                 client = selectedClient,
                                 periodLabel = exportPeriodLabel,
                                 company = companyProfile,
-                                includeValues = !hideValues
+                                includeValues = !effectiveHideValues
                             )
                             if (!ok) {
                                 Toast.makeText(
@@ -1032,7 +1066,7 @@ fun ReportsScreen(
                                 color = BelottoBluePrimary
                             )
                             Text(
-                                text = if (hideValues) {
+                                text = if (effectiveHideValues) {
                                     "Gráfico de rosca, barras e tabela por categoria (sem valores)."
                                 } else {
                                     "Gera gráfico de rosca, barras comparativas e tabela analítica por categoria."
@@ -1053,7 +1087,7 @@ fun ReportsScreen(
                                     client = selectedClient,
                                     periodLabel = exportPeriodLabel,
                                     company = companyProfile,
-                                    includeValues = !hideValues
+                                    includeValues = !effectiveHideValues
                                 )
                             } else {
                                 ExportHelper.shareGeneralReport(
@@ -1061,7 +1095,7 @@ fun ReportsScreen(
                                     tickets = filtered,
                                     periodLabel = exportPeriodLabel,
                                     company = companyProfile,
-                                    includeValues = !hideValues
+                                    includeValues = !effectiveHideValues
                                 )
                             }
                         },
@@ -1081,9 +1115,9 @@ fun ReportsScreen(
                             )
                             Text(
                                 text = when {
-                                    hideValues && hasBranchesInFiltered ->
+                                    effectiveHideValues && hasBranchesInFiltered ->
                                         "Gráficos por tipo de problemas e por filial, mais atendimentos sem valores."
-                                    hideValues ->
+                                    effectiveHideValues ->
                                         "Gráfico por tipo de problemas e lista de atendimentos sem valores."
                                     hasBranchesInFiltered ->
                                         "Inclui gráficos por tipo de problemas e por filial, com horários e valores."

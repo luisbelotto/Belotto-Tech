@@ -1,0 +1,460 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuth() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuth() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function validTs(value) {
+      return value is timestamp && value <= request.time;
+    }
+
+    function validStr(value, minLen, maxLen) {
+      return value is string && value.size() >= minLen && value.size() <= maxLen;
+    }
+
+    function validOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function validOptNum(data, key) {
+      return !(key in data) || (data[key] is int || data[key] is float);
+    }
+
+    function validUidList(value) {
+      return value is list && value.size() >= 1 && value.size() <= 25;
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && !('id' in data)
+        && data.uid == uid
+        && validStr(data.email, 1, 200)
+        && validStr(data.displayName, 1, 120)
+        && validOptStr(data, 'activeWorkspaceId', 80)
+        && data.role in ['ADMIN', 'MEMBER'];
+    }
+
+    function isValidInvite(data) {
+      return data.keys().hasAll(['workspaceId', 'workspaceName', 'ownerUid', 'adminUids', 'active', 'createdAt', 'updatedAt'])
+        && !('id' in data)
+        && validStr(data.workspaceId, 1, 80)
+        && validStr(data.workspaceName, 1, 120)
+        && validStr(data.ownerUid, 1, 128)
+        && validUidList(data.adminUids)
+        && data.active is bool;
+    }
+
+    function isValidWorkspace(data) {
+      return data.keys().hasAll(['name', 'ownerUid', 'inviteCode', 'memberUids', 'adminUids', 'membersInfo', 'createdAt', 'updatedAt'])
+        && !('id' in data)
+        && validStr(data.name, 1, 120)
+        && validStr(data.ownerUid, 1, 128)
+        && validStr(data.inviteCode, 4, 24)
+        && validUidList(data.memberUids)
+        && validUidList(data.adminUids)
+        && data.membersInfo is list && data.membersInfo.size() >= 1 && data.membersInfo.size() <= 25;
+    }
+
+    function isValidJoinRequest(data, requesterUid) {
+      return data.keys().hasAll(['requesterUid', 'email', 'displayName', 'inviteCode', 'status', 'adminUids', 'createdAt', 'updatedAt'])
+        && !('id' in data)
+        && data.requesterUid == requesterUid
+        && validStr(data.email, 1, 200)
+        && validStr(data.displayName, 1, 120)
+        && validStr(data.inviteCode, 4, 24)
+        && data.status in ['PENDING', 'APPROVED', 'REJECTED']
+        && validUidList(data.adminUids);
+    }
+
+    function isValidClient(data) {
+      return data.keys().hasAll(['localId', 'name', 'memberUids', 'createdAt', 'updatedAt'])
+        && !('id' in data)
+        && data.localId is int
+        && validStr(data.name, 1, 200)
+        && validOptStr(data, 'document', 60)
+        && validOptStr(data, 'phone', 60)
+        && validOptStr(data, 'email', 200)
+        && validOptStr(data, 'address', 400)
+        && validOptStr(data, 'notes', 5000)
+        && validUidList(data.memberUids);
+    }
+
+    function isValidTicket(data) {
+      return data.keys().hasAll(['localId', 'ticketNumber', 'clientName', 'title', 'status', 'priority', 'memberUids', 'createdAt', 'updatedAt'])
+        && !('id' in data)
+        && data.localId is int
+        && validStr(data.ticketNumber, 1, 40)
+        && validStr(data.clientName, 1, 200)
+        && validStr(data.title, 1, 300)
+        && validStr(data.status, 1, 40)
+        && validStr(data.priority, 1, 40)
+        && validOptNum(data, 'hourlyRate')
+        && validOptNum(data, 'fixedServiceFee')
+        && validOptNum(data, 'partsAndExpenses')
+        && validUidList(data.memberUids);
+    }
+
+    function isValidQuote(data) {
+      return data.keys().hasAll(['localId', 'quoteNumber', 'clientName', 'title', 'status', 'memberUids', 'createdAt', 'updatedAt'])
+        && !('id' in data)
+        && data.localId is int
+        && validStr(data.quoteNumber, 1, 40)
+        && validStr(data.clientName, 0, 200)
+        && validStr(data.title, 1, 300)
+        && validStr(data.status, 1, 40)
+        && validUidList(data.memberUids);
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['localId', 'title', 'message', 'isRead', 'memberUids', 'createdAt', 'updatedAt'])
+        && !('id' in data)
+        && data.localId is int
+        && validStr(data.title, 1, 200)
+        && validStr(data.message, 1, 1000)
+        && data.isRead is bool
+        && validUidList(data.memberUids);
+    }
+
+    function isValidCompanyPublic(data) {
+      return data.keys().hasAll(['companyName', 'memberUids', 'adminUids', 'createdAt', 'updatedAt'])
+        && !('id' in data)
+        && validStr(data.companyName, 1, 200)
+        && validOptStr(data, 'document', 60)
+        && validOptStr(data, 'phone', 60)
+        && validOptStr(data, 'email', 200)
+        && validOptStr(data, 'address', 400)
+        && validOptStr(data, 'technicianName', 200)
+        && validOptStr(data, 'website', 200)
+        && validUidList(data.memberUids)
+        && validUidList(data.adminUids);
+    }
+
+    function isValidBillingPrivate(data) {
+      return data.keys().hasAll(['defaultHourlyRate', 'adminUids', 'createdAt', 'updatedAt'])
+        && !('id' in data)
+        && (data.defaultHourlyRate is int || data.defaultHourlyRate is float)
+        && data.defaultHourlyRate >= 0
+        && validOptStr(data, 'pixKey', 200)
+        && validOptStr(data, 'pixKeyType', 60)
+        && validOptStr(data, 'bankInfo', 200)
+        && validOptStr(data, 'invoiceNotes', 2000)
+        && validUidList(data.adminUids);
+    }
+
+    function isValidContract(data) {
+      return data.keys().hasAll(['localId', 'contractNumber', 'clientName', 'title', 'amount', 'adminUids', 'createdAt', 'updatedAt'])
+        && !('id' in data)
+        && data.localId is int
+        && validStr(data.contractNumber, 1, 40)
+        && validStr(data.clientName, 1, 200)
+        && validStr(data.title, 1, 300)
+        && (data.amount is int || data.amount is float)
+        && data.amount >= 0
+        && validUidList(data.adminUids);
+    }
+
+    function isValidContractInvoice(data) {
+      return data.keys().hasAll(['localId', 'invoiceNumber', 'contractId', 'clientName', 'amount', 'isPaid', 'adminUids', 'createdAt', 'updatedAt'])
+        && !('id' in data)
+        && data.localId is int
+        && data.contractId is int
+        && validStr(data.invoiceNumber, 1, 40)
+        && validStr(data.clientName, 1, 200)
+        && (data.amount is int || data.amount is float)
+        && data.amount >= 0
+        && data.isPaid is bool
+        && validUidList(data.adminUids);
+    }
+
+    function isValidSale(data) {
+      return data.keys().hasAll(['localId', 'saleNumber', 'clientName', 'title', 'paymentType', 'paymentMethod', 'adminUids', 'createdAt', 'updatedAt'])
+        && !('id' in data)
+        && data.localId is int
+        && validStr(data.saleNumber, 1, 40)
+        && validStr(data.clientName, 0, 200)
+        && validStr(data.title, 1, 300)
+        && validStr(data.paymentType, 1, 40)
+        && validStr(data.paymentMethod, 1, 40)
+        && validUidList(data.adminUids);
+    }
+
+    function isValidFinancialCost(data) {
+      return data.keys().hasAll(['localId', 'costNumber', 'category', 'description', 'amount', 'adminUids', 'createdAt', 'updatedAt'])
+        && !('id' in data)
+        && data.localId is int
+        && validStr(data.costNumber, 1, 40)
+        && validStr(data.category, 1, 60)
+        && validStr(data.description, 1, 500)
+        && (data.amount is int || data.amount is float)
+        && data.amount >= 0
+        && validUidList(data.adminUids);
+    }
+
+    // 1. User profiles
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && validTs(incoming().createdAt)
+        && validTs(incoming().updatedAt);
+      allow update: if isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && validTs(incoming().updatedAt);
+      allow delete: if false;
+    }
+
+    // 2. Invite lookup by exact code only (enumeration disabled)
+    match /workspaceInvites/{inviteCode} {
+      allow get: if isAuth();
+      allow list: if false;
+      allow create: if isAuth()
+        && incoming().ownerUid == request.auth.uid
+        && (request.auth.uid in incoming().adminUids)
+        && isValidInvite(incoming())
+        && validTs(incoming().createdAt)
+        && validTs(incoming().updatedAt);
+      allow update: if isAuth()
+        && ((request.auth.uid == existing().ownerUid) || (request.auth.uid in existing().adminUids))
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().workspaceId == existing().workspaceId
+        && (existing().ownerUid in incoming().adminUids)
+        && isValidInvite(incoming())
+        && incoming().createdAt == existing().createdAt
+        && validTs(incoming().updatedAt);
+      allow delete: if isAuth() && existing().ownerUid == request.auth.uid;
+    }
+
+    // 3. Workspaces & scoped team collections
+    match /workspaces/{workspaceId} {
+      allow get: if isAuth()
+        && ((request.auth.uid in existing().memberUids) || (request.auth.uid in existing().adminUids));
+      allow list: if isAuth() && (request.auth.uid in existing().memberUids);
+      allow create: if isAuth()
+        && incoming().ownerUid == request.auth.uid
+        && (request.auth.uid in incoming().adminUids)
+        && (request.auth.uid in incoming().memberUids)
+        && isValidWorkspace(incoming())
+        && validTs(incoming().createdAt)
+        && validTs(incoming().updatedAt);
+      allow update: if isAuth()
+        && (request.auth.uid in existing().adminUids)
+        && incoming().ownerUid == existing().ownerUid
+        && (existing().ownerUid in incoming().adminUids)
+        && (existing().ownerUid in incoming().memberUids)
+        && isValidWorkspace(incoming())
+        && incoming().createdAt == existing().createdAt
+        && validTs(incoming().updatedAt);
+      allow delete: if isAuth() && existing().ownerUid == request.auth.uid;
+
+      // Join requests (no get()/exists() in allow list)
+      match /joinRequests/{requesterUid} {
+        allow get: if isAuth()
+          && (request.auth.uid == requesterUid || (request.auth.uid in existing().adminUids));
+        allow list: if isAuth() && (request.auth.uid in existing().adminUids);
+        allow create: if isAuth()
+          && request.auth.uid == requesterUid
+          && isValidJoinRequest(incoming(), requesterUid)
+          && incoming().status == 'PENDING'
+          && validTs(incoming().createdAt)
+          && validTs(incoming().updatedAt);
+        allow update: if isAuth()
+          && ((request.auth.uid in existing().adminUids)
+            || (request.auth.uid == requesterUid && incoming().status == 'PENDING'))
+          && isValidJoinRequest(incoming(), requesterUid)
+          && incoming().requesterUid == existing().requesterUid
+          && incoming().createdAt == existing().createdAt
+          && validTs(incoming().updatedAt);
+        allow delete: if isAuth()
+          && (request.auth.uid == requesterUid || (request.auth.uid in existing().adminUids));
+      }
+
+      // Operational collections: ADMIN + MEMBER
+      match /clients/{docId} {
+        allow get, list: if isAuth() && (request.auth.uid in existing().memberUids);
+        allow create: if isAuth()
+          && (request.auth.uid in incoming().memberUids)
+          && isValidClient(incoming())
+          && validTs(incoming().createdAt)
+          && validTs(incoming().updatedAt);
+        allow update: if isAuth()
+          && (request.auth.uid in existing().memberUids)
+          && (request.auth.uid in incoming().memberUids)
+          && isValidClient(incoming())
+          && incoming().createdAt == existing().createdAt
+          && validTs(incoming().updatedAt);
+        allow delete: if isAuth() && (request.auth.uid in existing().memberUids);
+      }
+
+      match /tickets/{docId} {
+        allow get, list: if isAuth() && (request.auth.uid in existing().memberUids);
+        allow create: if isAuth()
+          && (request.auth.uid in incoming().memberUids)
+          && isValidTicket(incoming())
+          && validTs(incoming().createdAt)
+          && validTs(incoming().updatedAt);
+        allow update: if isAuth()
+          && (request.auth.uid in existing().memberUids)
+          && (request.auth.uid in incoming().memberUids)
+          && isValidTicket(incoming())
+          && incoming().createdAt == existing().createdAt
+          && validTs(incoming().updatedAt);
+        allow delete: if isAuth() && (request.auth.uid in existing().memberUids);
+      }
+
+      match /quotes/{docId} {
+        allow get, list: if isAuth() && (request.auth.uid in existing().memberUids);
+        allow create: if isAuth()
+          && (request.auth.uid in incoming().memberUids)
+          && isValidQuote(incoming())
+          && validTs(incoming().createdAt)
+          && validTs(incoming().updatedAt);
+        allow update: if isAuth()
+          && (request.auth.uid in existing().memberUids)
+          && (request.auth.uid in incoming().memberUids)
+          && isValidQuote(incoming())
+          && incoming().createdAt == existing().createdAt
+          && validTs(incoming().updatedAt);
+        allow delete: if isAuth() && (request.auth.uid in existing().memberUids);
+      }
+
+      match /notifications/{docId} {
+        allow get, list: if isAuth() && (request.auth.uid in existing().memberUids);
+        allow create: if isAuth()
+          && (request.auth.uid in incoming().memberUids)
+          && isValidNotification(incoming())
+          && validTs(incoming().createdAt)
+          && validTs(incoming().updatedAt);
+        allow update: if isAuth()
+          && (request.auth.uid in existing().memberUids)
+          && (request.auth.uid in incoming().memberUids)
+          && isValidNotification(incoming())
+          && incoming().createdAt == existing().createdAt
+          && validTs(incoming().updatedAt);
+        allow delete: if isAuth() && (request.auth.uid in existing().memberUids);
+      }
+
+      // Company public info (readable by members for RAT/Reports; writable ONLY by ADMIN)
+      match /settings/companyPublic {
+        allow get: if isAuth() && (request.auth.uid in existing().memberUids);
+        allow list: if isAuth() && (request.auth.uid in existing().memberUids);
+        allow create: if isAuth()
+          && (request.auth.uid in incoming().adminUids)
+          && isValidCompanyPublic(incoming())
+          && validTs(incoming().createdAt)
+          && validTs(incoming().updatedAt);
+        allow update: if isAuth()
+          && (request.auth.uid in existing().adminUids)
+          && (request.auth.uid in incoming().adminUids)
+          && isValidCompanyPublic(incoming())
+          && incoming().createdAt == existing().createdAt
+          && validTs(incoming().updatedAt);
+        allow delete: if false;
+      }
+
+      // Billing / PIX / Default Rate private settings: strictly ADMIN only
+      match /settings/billingPrivate {
+        allow get, list: if isAuth() && (request.auth.uid in existing().adminUids);
+        allow create: if isAuth()
+          && (request.auth.uid in incoming().adminUids)
+          && isValidBillingPrivate(incoming())
+          && validTs(incoming().createdAt)
+          && validTs(incoming().updatedAt);
+        allow update: if isAuth()
+          && (request.auth.uid in existing().adminUids)
+          && (request.auth.uid in incoming().adminUids)
+          && isValidBillingPrivate(incoming())
+          && incoming().createdAt == existing().createdAt
+          && validTs(incoming().updatedAt);
+        allow delete: if false;
+      }
+
+      // Restricted Financial & Fixed Contracts collections: strictly ADMIN only
+      match /contracts/{docId} {
+        allow get, list: if isAuth() && (request.auth.uid in existing().adminUids);
+        allow create: if isAuth()
+          && (request.auth.uid in incoming().adminUids)
+          && isValidContract(incoming())
+          && validTs(incoming().createdAt)
+          && validTs(incoming().updatedAt);
+        allow update: if isAuth()
+          && (request.auth.uid in existing().adminUids)
+          && (request.auth.uid in incoming().adminUids)
+          && isValidContract(incoming())
+          && incoming().createdAt == existing().createdAt
+          && validTs(incoming().updatedAt);
+        allow delete: if isAuth() && (request.auth.uid in existing().adminUids);
+      }
+
+      match /contractInvoices/{docId} {
+        allow get, list: if isAuth() && (request.auth.uid in existing().adminUids);
+        allow create: if isAuth()
+          && (request.auth.uid in incoming().adminUids)
+          && isValidContractInvoice(incoming())
+          && validTs(incoming().createdAt)
+          && validTs(incoming().updatedAt);
+        allow update: if isAuth()
+          && (request.auth.uid in existing().adminUids)
+          && (request.auth.uid in incoming().adminUids)
+          && isValidContractInvoice(incoming())
+          && incoming().createdAt == existing().createdAt
+          && validTs(incoming().updatedAt);
+        allow delete: if isAuth() && (request.auth.uid in existing().adminUids);
+      }
+
+      match /sales/{docId} {
+        allow get, list: if isAuth() && (request.auth.uid in existing().adminUids);
+        allow create: if isAuth()
+          && (request.auth.uid in incoming().adminUids)
+          && isValidSale(incoming())
+          && validTs(incoming().createdAt)
+          && validTs(incoming().updatedAt);
+        allow update: if isAuth()
+          && (request.auth.uid in existing().adminUids)
+          && (request.auth.uid in incoming().adminUids)
+          && isValidSale(incoming())
+          && incoming().createdAt == existing().createdAt
+          && validTs(incoming().updatedAt);
+        allow delete: if isAuth() && (request.auth.uid in existing().adminUids);
+      }
+
+      match /costs/{docId} {
+        allow get, list: if isAuth() && (request.auth.uid in existing().adminUids);
+        allow create: if isAuth()
+          && (request.auth.uid in incoming().adminUids)
+          && isValidFinancialCost(incoming())
+          && validTs(incoming().createdAt)
+          && validTs(incoming().updatedAt);
+        allow update: if isAuth()
+          && (request.auth.uid in existing().adminUids)
+          && (request.auth.uid in incoming().adminUids)
+          && isValidFinancialCost(incoming())
+          && incoming().createdAt == existing().createdAt
+          && validTs(incoming().updatedAt);
+        allow delete: if isAuth() && (request.auth.uid in existing().adminUids);
+      }
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

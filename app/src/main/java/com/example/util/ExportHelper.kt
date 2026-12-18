@@ -55,6 +55,8 @@ object ExportHelper {
     private val shortDateFormat = SimpleDateFormat("dd/MM/yyyy", Locale("pt", "BR"))
 
     const val DEFAULT_COMPANY_WEBSITE = "www.belottoinfo.com.br"
+    internal const val RAT_PHOTO_MAX_DIM = 800
+    internal const val RAT_PHOTO_JPEG_QUALITY = 82
 
     fun resolveCompanyWebsite(company: CompanyProfile): String {
         val cleaned = company.website
@@ -72,6 +74,18 @@ object ExportHelper {
         } else {
             "Recibo emitido por $tech"
         }
+    }
+
+    internal fun buildRatTimeSummaryDatesLine(ticket: Ticket): String {
+        val startedDateStr = ticket.startedAt?.let { startedMillis ->
+            if (ticket.isDurationManuallyAdjusted) {
+                shortDateFormat.format(Date(startedMillis))
+            } else {
+                dateFormat.format(Date(startedMillis))
+            }
+        } ?: "Não registrado"
+        val completedDateStr = ticket.completedAt?.let { dateFormat.format(Date(it)) } ?: "Em atendimento"
+        return "Início: $startedDateStr  |  Conclusão: $completedDateStr"
     }
 
     fun formatMoney(amount: Double): String = currencyFormat.format(amount)
@@ -136,6 +150,8 @@ object ExportHelper {
         if (!file.exists() || !file.isFile) return null
         return try {
             BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply {
+                inScaled = false
+                inDither = false
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             })
         } catch (_: Exception) {
@@ -2225,8 +2241,8 @@ object ExportHelper {
     fun loadDownsampledBitmap(
         context: Context,
         pathOrUri: String,
-        maxDim: Int = 420,
-        jpegQuality: Int = 55
+        maxDim: Int = RAT_PHOTO_MAX_DIM,
+        jpegQuality: Int = RAT_PHOTO_JPEG_QUALITY
     ): Bitmap? {
         return try {
             val file = File(pathOrUri)
@@ -2253,7 +2269,9 @@ object ExportHelper {
 
             val decodeOptions = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.RGB_565
+                inScaled = false
+                inDither = false
+                inPreferredConfig = Bitmap.Config.ARGB_8888
             }
 
             val decoded = if (isLocalFile) {
@@ -2287,7 +2305,11 @@ object ExportHelper {
                         bytes,
                         0,
                         bytes.size,
-                        BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
+                        BitmapFactory.Options().apply {
+                            inScaled = false
+                            inDither = false
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
                     )
                     if (redecoded != null) {
                         scaled.recycle()
@@ -2495,9 +2517,7 @@ object ExportHelper {
             paint.color = Color.rgb(71, 85, 105)
             paint.textSize = 8.5f
             paint.typeface = Typeface.DEFAULT
-            val startedDateStr = ticket.startedAt?.let { shortDateFormat.format(Date(it)) } ?: "Não registrado"
-            val completedDateStr = ticket.completedAt?.let { dateFormat.format(Date(it)) } ?: "Em atendimento"
-            canvas.drawText("Início: $startedDateStr  |  Conclusão: $completedDateStr", marginX + 210f, currentY + 24f, paint)
+            canvas.drawText(buildRatTimeSummaryDatesLine(ticket), marginX + 210f, currentY + 24f, paint)
 
             currentY += 52f
 
@@ -2624,7 +2644,12 @@ object ExportHelper {
                             canvas.drawRoundRect(boxRect, 6f, 6f, paint)
                             paint.style = Paint.Style.FILL
 
-                            val bmp = loadDownsampledBitmap(context, path, maxDim = 420, jpegQuality = 55)
+                            val bmp = loadDownsampledBitmap(
+                                context = context,
+                                pathOrUri = path,
+                                maxDim = RAT_PHOTO_MAX_DIM,
+                                jpegQuality = RAT_PHOTO_JPEG_QUALITY
+                            )
                             if (bmp != null) {
                                 try {
                                     val pad = 4f
@@ -4776,6 +4801,15 @@ object ExportHelper {
         }
     }
 
+    fun buildFinancialPdfKpiLines(summary: FinancialSummary): List<String> {
+        return buildList {
+            add("RECEBIDO (${summary.entries.size}x): ${formatMoney(summary.totalReceived)}")
+            add("A RECEBER (${summary.pendingEntries.size}x): ${formatMoney(summary.totalPendingReceivables)}")
+            add("CUSTOS (${summary.costEntries.size}x): -${formatMoney(summary.totalCosts)}")
+            add("SALDO LÍQUIDO: ${formatMoney(summary.netProfit)}")
+        }
+    }
+
     fun generateFinancialReceivedPdf(
         context: Context,
         summary: FinancialSummary,
@@ -4868,7 +4902,7 @@ object ExportHelper {
             paint.color = Color.rgb(0, 119, 182)
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             paint.textSize = 13.5f
-            canvas.drawText("RELATÓRIO FINANCEIRO • PAGOS E A RECEBER", textX, currentY + 15f, paint)
+            canvas.drawText("RELATÓRIO FINANCEIRO • RECEITAS, CUSTOS E A RECEBER", textX, currentY + 15f, paint)
 
             paint.typeface = Typeface.DEFAULT
             paint.textSize = 9f
@@ -4883,32 +4917,37 @@ object ExportHelper {
             canvas.drawLine(marginX, currentY, marginX + contentWidth, currentY, paint)
             currentY += 14f
 
-            // KPI Summary Box
+            // KPI Summary Box (Recebidos, A Receber, Custos e Saldo Líquido)
+            val kpiLines = buildFinancialPdfKpiLines(summary)
             paint.color = Color.rgb(241, 245, 249)
-            canvas.drawRoundRect(RectF(marginX, currentY, marginX + contentWidth, currentY + 64f), 8f, 8f, paint)
+            canvas.drawRoundRect(RectF(marginX, currentY, marginX + contentWidth, currentY + 86f), 8f, 8f, paint)
             paint.color = Color.rgb(5, 150, 105)
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            paint.textSize = 10.5f
-            canvas.drawText("RECEBIDO (${summary.entries.size}x): ${formatMoney(summary.totalReceived)}", marginX + 12f, currentY + 20f, paint)
             paint.textSize = 10f
+            canvas.drawText(kpiLines[0], marginX + 12f, currentY + 19f, paint)
             paint.color = Color.rgb(217, 119, 6)
-            canvas.drawText("A RECEBER (${summary.pendingEntries.size}x): ${formatMoney(summary.totalPendingReceivables)}", marginX + 275f, currentY + 20f, paint)
+            canvas.drawText(kpiLines[1], marginX + 275f, currentY + 19f, paint)
+
+            paint.color = Color.rgb(220, 38, 38)
+            canvas.drawText(kpiLines[2], marginX + 12f, currentY + 37f, paint)
+            paint.color = if (summary.netProfit >= 0.0) Color.rgb(0, 119, 182) else Color.rgb(220, 38, 38)
+            canvas.drawText(kpiLines[3], marginX + 275f, currentY + 37f, paint)
 
             paint.typeface = Typeface.DEFAULT
             paint.textSize = 8.5f
             paint.color = Color.rgb(2, 132, 199)
-            canvas.drawText("Chamados: ${formatMoney(summary.totalTicketsReceived)}", marginX + 12f, currentY + 42f, paint)
+            canvas.drawText("Chamados: ${formatMoney(summary.totalTicketsReceived)}", marginX + 12f, currentY + 58f, paint)
             paint.color = Color.rgb(124, 58, 237)
-            canvas.drawText("Contratos: ${formatMoney(summary.totalContractsReceived)}", marginX + 180f, currentY + 42f, paint)
+            canvas.drawText("Contratos: ${formatMoney(summary.totalContractsReceived)}", marginX + 180f, currentY + 58f, paint)
             paint.color = Color.rgb(16, 185, 129)
-            canvas.drawText("Vendas: ${formatMoney(summary.totalSalesReceived)}", marginX + 350f, currentY + 42f, paint)
+            canvas.drawText("Vendas: ${formatMoney(summary.totalSalesReceived)}", marginX + 350f, currentY + 58f, paint)
             if (summary.overduePendingAmount > 0.009) {
                 paint.color = Color.rgb(220, 38, 38)
                 paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 paint.textSize = 8f
-                canvas.drawText("Em atraso: ${formatMoney(summary.overduePendingAmount)}", marginX + 275f, currentY + 56f, paint)
+                canvas.drawText("Em atraso: ${formatMoney(summary.overduePendingAmount)}", marginX + 275f, currentY + 74f, paint)
             }
-            currentY += 78f
+            currentY += 98f
 
             // Origin Donut & Breakdown Card
             if (summary.originStats.isNotEmpty() && summary.totalReceived > 0.0) {
@@ -4969,11 +5008,52 @@ object ExportHelper {
                 currentY += cardH + 12f
             }
 
+            // Cost Category Breakdown Card
+            if (summary.costCategoryStats.isNotEmpty() && summary.totalCosts > 0.0) {
+                val catCardH = 34f + (summary.costCategoryStats.size * 22f)
+                if (currentY + catCardH > pageHeight - 50f) startNewPage(false)
+
+                paint.color = Color.rgb(255, 255, 255)
+                canvas.drawRoundRect(RectF(marginX, currentY, marginX + contentWidth, currentY + catCardH), 8f, 8f, paint)
+                paint.style = Paint.Style.STROKE
+                paint.color = Color.rgb(254, 202, 202)
+                paint.strokeWidth = 1f
+                canvas.drawRoundRect(RectF(marginX, currentY, marginX + contentWidth, currentY + catCardH), 8f, 8f, paint)
+                paint.style = Paint.Style.FILL
+
+                paint.color = Color.rgb(153, 27, 27)
+                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                paint.textSize = 9.5f
+                canvas.drawText("DISTRIBUIÇÃO DE CUSTOS POR CATEGORIA", marginX + 12f, currentY + 18f, paint)
+
+                var costLegY = currentY + 34f
+                summary.costCategoryStats.forEach { st ->
+                    paint.color = st.category.colorHex.toInt()
+                    canvas.drawRect(marginX + 12f, costLegY - 7f, marginX + 20f, costLegY + 1f, paint)
+                    paint.color = Color.rgb(30, 41, 59)
+                    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    paint.textSize = 8.3f
+                    canvas.drawText("${st.category.label} (${st.count}x)", marginX + 28f, costLegY, paint)
+                    val amtText = "${formatMoney(st.totalAmount)} (${String.format(Locale("pt", "BR"), "%.1f", st.percentage)}%)"
+                    canvas.drawText(amtText, marginX + 285f, costLegY, paint)
+
+                    val barX = marginX + 28f
+                    val barW = contentWidth - 40f
+                    paint.color = Color.rgb(241, 245, 249)
+                    canvas.drawRect(barX, costLegY + 4f, barX + barW, costLegY + 8.5f, paint)
+                    paint.color = st.category.colorHex.toInt()
+                    canvas.drawRect(barX, costLegY + 4f, barX + barW * (st.percentage / 100f).coerceIn(0f, 1f), costLegY + 8.5f, paint)
+                    costLegY += 22f
+                }
+                currentY += catCardH + 12f
+            }
+
             // Monthly Bar Chart Card (6 Months)
             if (summary.monthlyPoints.isNotEmpty()) {
                 val chartH = 128f
                 if (currentY + chartH > pageHeight - 50f) startNewPage(false)
 
+                val hasAnyMonthlyCosts = summary.monthlyPoints.any { it.costAmount > 0.009 }
                 paint.color = Color.rgb(255, 255, 255)
                 canvas.drawRoundRect(RectF(marginX, currentY, marginX + contentWidth, currentY + chartH), 8f, 8f, paint)
                 paint.style = Paint.Style.STROKE
@@ -4985,21 +5065,31 @@ object ExportHelper {
                 paint.color = Color.rgb(15, 23, 42)
                 paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 paint.textSize = 9.5f
-                canvas.drawText("EVOLUÇÃO MENSAL DE RECEBIMENTOS (6 MESES)", marginX + 12f, currentY + 18f, paint)
+                canvas.drawText(
+                    if (hasAnyMonthlyCosts) {
+                        "EVOLUÇÃO MENSAL: RECEBIMENTOS x CUSTOS (6 MESES)"
+                    } else {
+                        "EVOLUÇÃO MENSAL DE RECEBIMENTOS (6 MESES)"
+                    },
+                    marginX + 12f,
+                    currentY + 18f,
+                    paint
+                )
 
-                val maxMonthVal = (summary.monthlyPoints.maxOfOrNull { it.totalAmount } ?: 0.0).coerceAtLeast(100.0)
+                val maxMonthVal = (summary.monthlyPoints.maxOfOrNull { maxOf(it.totalAmount, it.costAmount) } ?: 0.0)
+                    .coerceAtLeast(100.0)
                 val barBottom = currentY + 104f
                 val maxBarHeight = 68f
                 val slotWidth = (contentWidth - 40f) / summary.monthlyPoints.size.coerceAtLeast(1)
 
                 summary.monthlyPoints.forEachIndexed { idx, mp ->
                     val cx = marginX + 20f + idx * slotWidth + slotWidth / 2f
-                    val barW = 24f
-                    val left = cx - barW / 2f
-                    val right = cx + barW / 2f
+                    val revW = if (hasAnyMonthlyCosts) 16f else 24f
+                    val revLeft = if (hasAnyMonthlyCosts) cx - 17f else cx - revW / 2f
+                    val revRight = revLeft + revW
 
                     paint.color = Color.rgb(241, 245, 249)
-                    canvas.drawRect(left, barBottom - maxBarHeight, right, barBottom, paint)
+                    canvas.drawRect(revLeft, barBottom - maxBarHeight, revRight, barBottom, paint)
 
                     var topCursor = barBottom
                     val segs = listOf(
@@ -5012,8 +5102,20 @@ object ExportHelper {
                             val h = ((amt / maxMonthVal).toFloat() * maxBarHeight).coerceAtLeast(2f)
                             val newTop = (topCursor - h).coerceAtLeast(barBottom - maxBarHeight)
                             paint.color = col
-                            canvas.drawRect(left, newTop, right, topCursor, paint)
+                            canvas.drawRect(revLeft, newTop, revRight, topCursor, paint)
                             topCursor = newTop
+                        }
+                    }
+
+                    if (hasAnyMonthlyCosts) {
+                        val costLeft = revRight + 2f
+                        val costRight = costLeft + 12f
+                        paint.color = Color.rgb(254, 226, 226)
+                        canvas.drawRect(costLeft, barBottom - maxBarHeight, costRight, barBottom, paint)
+                        if (mp.costAmount > 0.009) {
+                            val ch = ((mp.costAmount / maxMonthVal).toFloat() * maxBarHeight).coerceAtLeast(2f)
+                            paint.color = Color.rgb(220, 38, 38)
+                            canvas.drawRect(costLeft, (barBottom - ch).coerceAtLeast(barBottom - maxBarHeight), costRight, barBottom, paint)
                         }
                     }
 
@@ -5177,7 +5279,102 @@ object ExportHelper {
                 canvas.drawText("TOTAL A RECEBER (${summary.pendingEntries.size} título(s))", marginX + 8f, currentY + 13.5f, paint)
                 paint.color = Color.rgb(217, 119, 6)
                 canvas.drawText(formatMoney(summary.totalPendingReceivables), marginX + 455f, currentY + 13.5f, paint)
+                currentY += 32f
             }
+
+            // Section 3: Costs & Expenses Table + Net Profit Result
+            fun drawCostsTableHeader() {
+                paint.color = Color.rgb(254, 226, 226)
+                canvas.drawRect(marginX, currentY, marginX + contentWidth, currentY + 18f, paint)
+                paint.color = Color.rgb(153, 27, 27)
+                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                paint.textSize = 8f
+                canvas.drawText("DATA", marginX + 6f, currentY + 12f, paint)
+                canvas.drawText("CATEGORIA", marginX + 64f, currentY + 12f, paint)
+                canvas.drawText("DESCRIÇÃO / FORNECEDOR", marginX + 146f, currentY + 12f, paint)
+                canvas.drawText("VÍNCULO / FORMA", marginX + 324f, currentY + 12f, paint)
+                canvas.drawText("VALOR", marginX + 462f, currentY + 12f, paint)
+                currentY += 18f
+            }
+
+            if (currentY + 70f > pageHeight - 50f) startNewPage(withTableHeader = false)
+            paint.color = Color.rgb(220, 38, 38)
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            paint.textSize = 10f
+            canvas.drawText("3. CUSTOS E DESPESAS LANÇADAS (${summary.costEntries.size})", marginX, currentY + 12f, paint)
+            currentY += 18f
+
+            if (summary.costEntries.isEmpty()) {
+                paint.typeface = Typeface.DEFAULT
+                paint.textSize = 8.5f
+                paint.color = Color.rgb(100, 116, 139)
+                canvas.drawText("Nenhum custo lançado neste período.", marginX + 8f, currentY + 12f, paint)
+                currentY += 22f
+            } else {
+                drawCostsTableHeader()
+                summary.costEntries.forEachIndexed { idx, cost ->
+                    val rowHeight = 20f
+                    if (currentY + rowHeight > pageHeight - 50f) {
+                        startNewPage(withTableHeader = false)
+                        drawCostsTableHeader()
+                    }
+                    if (idx % 2 == 1) {
+                        paint.color = Color.rgb(254, 242, 242)
+                        canvas.drawRect(marginX, currentY, marginX + contentWidth, currentY + rowHeight, paint)
+                    }
+                    val lineY = currentY + 13f
+                    paint.typeface = Typeface.DEFAULT
+                    paint.textSize = 7.8f
+                    paint.color = Color.rgb(51, 65, 85)
+                    canvas.drawText(shortDateFormat.format(Date(cost.costDate)), marginX + 6f, lineY, paint)
+                    paint.color = cost.category.colorHex.toInt()
+                    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    canvas.drawText(cost.category.shortLabel.take(14), marginX + 64f, lineY, paint)
+                    paint.typeface = Typeface.DEFAULT
+                    paint.color = Color.rgb(15, 23, 42)
+                    val descSup = listOf(cost.description, cost.supplierOrProvider)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" • ")
+                    canvas.drawText(descSup.take(31), marginX + 146f, lineY, paint)
+                    paint.color = Color.rgb(71, 85, 105)
+                    val linkInfo = buildString {
+                        if (cost.linkedSaleNumber.isNotBlank()) {
+                            append(cost.linkedSaleNumber)
+                            append(" • ")
+                        }
+                        append(cost.paymentMethod.label)
+                    }
+                    canvas.drawText(linkInfo.take(24), marginX + 324f, lineY, paint)
+                    paint.color = Color.rgb(220, 38, 38)
+                    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    canvas.drawText("-${formatMoney(cost.amount)}", marginX + 455f, lineY, paint)
+                    currentY += rowHeight
+                }
+
+                if (currentY + 26f > pageHeight - 50f) startNewPage(false)
+                currentY += 6f
+                paint.color = Color.rgb(254, 226, 226)
+                canvas.drawRect(marginX, currentY, marginX + contentWidth, currentY + 20f, paint)
+                paint.color = Color.rgb(153, 27, 27)
+                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                paint.textSize = 8.5f
+                canvas.drawText("TOTAL DE CUSTOS (${summary.costEntries.size} lançamento(s))", marginX + 8f, currentY + 13.5f, paint)
+                paint.color = Color.rgb(220, 38, 38)
+                canvas.drawText("-${formatMoney(summary.totalCosts)}", marginX + 452f, currentY + 13.5f, paint)
+                currentY += 26f
+            }
+
+            // Final Net Profit Summary Bar
+            if (currentY + 30f > pageHeight - 50f) startNewPage(false)
+            currentY += 4f
+            val isProfit = summary.netProfit >= 0.0
+            paint.color = if (isProfit) Color.rgb(240, 249, 255) else Color.rgb(254, 242, 242)
+            canvas.drawRoundRect(RectF(marginX, currentY, marginX + contentWidth, currentY + 24f), 6f, 6f, paint)
+            paint.color = if (isProfit) Color.rgb(0, 119, 182) else Color.rgb(220, 38, 38)
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            paint.textSize = 9.5f
+            canvas.drawText("RESULTADO LÍQUIDO (RECEBIDO - CUSTOS)", marginX + 10f, currentY + 15.5f, paint)
+            canvas.drawText(formatMoney(summary.netProfit), marginX + 448f, currentY + 15.5f, paint)
 
             drawFooter(canvas, pageNumber)
             document.finishPage(page)

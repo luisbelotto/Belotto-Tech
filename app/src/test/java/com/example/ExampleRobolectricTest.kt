@@ -232,7 +232,7 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertNotNull(downsampled)
     org.junit.Assert.assertTrue(downsampled!!.width <= 420)
     org.junit.Assert.assertTrue(downsampled.height <= 420)
-    assertEquals(android.graphics.Bitmap.Config.RGB_565, downsampled.config)
+    assertEquals(android.graphics.Bitmap.Config.ARGB_8888, downsampled.config)
     downsampled.recycle()
     tempFile.delete()
   }
@@ -2466,4 +2466,537 @@ class ExampleRobolectricTest {
     val contractReceiptText = com.example.util.ExportHelper.buildContractReceiptWhatsAppText(invoice, company)
     org.junit.Assert.assertTrue(contractReceiptText.contains("Data do Pagamento:* 15/10/2026"))
   }
+
+  @Test
+  fun `RAT photo defaults use balanced medium resolution 800px and 82 JPEG quality`() {
+    assertEquals(800, com.example.util.ExportHelper.RAT_PHOTO_MAX_DIM)
+    assertEquals(82, com.example.util.ExportHelper.RAT_PHOTO_JPEG_QUALITY)
+
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val tempFile = java.io.File(context.cacheDir, "rat_hd_test_photo.jpg")
+    val original = android.graphics.Bitmap.createBitmap(1600, 1200, android.graphics.Bitmap.Config.ARGB_8888)
+    java.io.FileOutputStream(tempFile).use { out ->
+      original.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, out)
+    }
+    original.recycle()
+
+    val downsampled = com.example.util.ExportHelper.loadDownsampledBitmap(
+        context = context,
+        pathOrUri = tempFile.absolutePath
+    )
+    org.junit.Assert.assertNotNull(downsampled)
+    assertEquals(800, downsampled!!.width)
+    assertEquals(600, downsampled.height)
+    assertEquals(android.graphics.Bitmap.Config.ARGB_8888, downsampled.config)
+    downsampled.recycle()
+    tempFile.delete()
+  }
+
+  @Test
+  fun `RAT time summary includes start time next to start date`() {
+    val startCal = java.util.Calendar.getInstance().apply {
+      set(2026, java.util.Calendar.DECEMBER, 14, 9, 35, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }
+    val endCal = java.util.Calendar.getInstance().apply {
+      set(2026, java.util.Calendar.DECEMBER, 14, 11, 20, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }
+    val ticket = com.example.data.model.Ticket(
+        id = 777L,
+        ticketNumber = "#CH-777",
+        clientId = 1L,
+        clientName = "Padaria Real",
+        title = "Configuração de servidor",
+        description = "Ajuste de rede",
+        startedAt = startCal.timeInMillis,
+        completedAt = endCal.timeInMillis
+    )
+
+    val line = com.example.util.ExportHelper.buildRatTimeSummaryDatesLine(ticket)
+    org.junit.Assert.assertEquals("Início: 14/12/2026 09:35  |  Conclusão: 14/12/2026 11:20", line)
+
+    val manuallyAdjustedTicket = ticket.copy(isDurationManuallyAdjusted = true)
+    val manualLine = com.example.util.ExportHelper.buildRatTimeSummaryDatesLine(manuallyAdjustedTicket)
+    org.junit.Assert.assertEquals("Início: 14/12/2026  |  Conclusão: 14/12/2026 11:20", manualLine)
+
+    val notStartedTicket = ticket.copy(startedAt = null, completedAt = null)
+    val notStartedLine = com.example.util.ExportHelper.buildRatTimeSummaryDatesLine(notStartedTicket)
+    org.junit.Assert.assertEquals("Início: Não registrado  |  Conclusão: Em atendimento", notStartedLine)
+
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = com.example.data.repository.TechDeskRepository(context)
+    kotlinx.coroutines.runBlocking {
+      val saved = repo.saveTicket(manuallyAdjustedTicket.copy(id = 0L))
+      val repoReloaded = com.example.data.repository.TechDeskRepository(context)
+      val loaded = repoReloaded.tickets.value.firstOrNull { it.id == saved.id }
+      org.junit.Assert.assertNotNull(loaded)
+      org.junit.Assert.assertTrue(loaded!!.isDurationManuallyAdjusted)
+    }
+  }
+
+  @Test
+  fun `contract linked sales persist auto include in generated invoice settle on payment and revert on reopen without double counting`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = com.example.data.repository.TechDeskRepository(context)
+
+    val cal = java.util.Calendar.getInstance().apply {
+      set(2026, java.util.Calendar.DECEMBER, 10, 10, 0, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }
+    val billingMillis = cal.timeInMillis
+    val paidMillis = billingMillis + 2 * 24 * 3_600_000L
+
+    lateinit var savedContract: com.example.data.model.ClientContract
+    lateinit var cashLinkedSale: com.example.data.model.Sale
+    lateinit var installmentLinkedSale: com.example.data.model.Sale
+    lateinit var generatedInvoice: com.example.data.model.ContractInvoice
+
+    kotlinx.coroutines.runBlocking {
+      savedContract = repo.saveContract(
+          com.example.data.model.ClientContract(
+              id = 0L,
+              contractNumber = "#CTR-900",
+              clientId = 77L,
+              clientName = "Empresa Alfa Ltda",
+              title = "Suporte Mensal TI",
+              amount = 1000.0,
+              startDate = billingMillis,
+              nextBillingDate = billingMillis,
+              autoGenerateInvoices = true,
+              status = com.example.data.model.ContractStatus.ATIVO
+          )
+      )
+
+      cashLinkedSale = repo.saveSale(
+          com.example.data.model.Sale(
+              id = 0L,
+              saleNumber = "#VND-901",
+              clientId = 77L,
+              clientName = "Empresa Alfa Ltda",
+              title = "Switch 8 Portas Gigabit",
+              items = listOf(com.example.data.model.SaleItem(1L, "Switch 8 Portas", 1.0, 250.0)),
+              paymentType = com.example.data.model.SalePaymentType.A_VISTA,
+              isCashPaid = false,
+              saleDate = billingMillis,
+              linkedContractId = savedContract.id,
+              linkedContractNumber = savedContract.contractNumber,
+              linkedContractTitle = savedContract.title
+          )
+      )
+
+      installmentLinkedSale = repo.saveSale(
+          com.example.data.model.Sale(
+              id = 0L,
+              saleNumber = "#VND-902",
+              clientId = 77L,
+              clientName = "Empresa Alfa Ltda",
+              title = "Roteador Corporativo",
+              items = listOf(com.example.data.model.SaleItem(2L, "Roteador", 1.0, 600.0)),
+              paymentType = com.example.data.model.SalePaymentType.PARCELADO,
+              downPayment = 200.0,
+              downPaymentPaid = false,
+              installmentCount = 2,
+              firstDueDate = billingMillis,
+              saleDate = billingMillis,
+              linkedContractId = savedContract.id,
+              linkedContractNumber = savedContract.contractNumber,
+              linkedContractTitle = savedContract.title
+          )
+      )
+
+      // Verify persistence + reload + BackupManager export
+      val repoReloaded = com.example.data.repository.TechDeskRepository(context)
+      val reloadedCash = repoReloaded.sales.value.first { it.id == cashLinkedSale.id }
+      assertEquals(savedContract.id, reloadedCash.linkedContractId)
+      assertEquals("#CTR-900", reloadedCash.linkedContractNumber)
+      assertEquals("Suporte Mensal TI", reloadedCash.linkedContractTitle)
+
+      val backupJson = com.example.util.BackupManager.createBackupJson(
+          clients = repoReloaded.clients.value,
+          tickets = repoReloaded.tickets.value,
+          quotes = repoReloaded.quotes.value,
+          contracts = repoReloaded.contracts.value,
+          contractInvoices = repoReloaded.contractInvoices.value,
+          sales = repoReloaded.sales.value,
+          companyProfile = repoReloaded.companyProfile.value
+      )
+      org.junit.Assert.assertTrue(backupJson.contains("\"linkedContractNumber\": \"#CTR-900\""))
+
+      // Candidate sales resolver prioritizes contract-linked sales
+      val candidates = com.example.data.model.ContractBillingHelper.resolveCandidateSalesForClient(
+          clientId = savedContract.clientId,
+          clientName = savedContract.clientName,
+          sales = repo.sales.value,
+          contractId = savedContract.id
+      )
+      org.junit.Assert.assertTrue(candidates.any { it.id == cashLinkedSale.id })
+      org.junit.Assert.assertTrue(candidates.any { it.id == installmentLinkedSale.id })
+
+      // Auto-generation attaches cash sale + ONLY December's installment (200.0) to December invoice
+      val generatedList = repo.processDueContractInvoices(referenceNowMillis = billingMillis)
+      generatedInvoice = generatedList.first { it.contractId == savedContract.id }
+      assertEquals(2, generatedInvoice.includedSales.size)
+      assertEquals(1450.0, generatedInvoice.amount, 0.01) // 1000 contract + 250 cash + 200 inst#1
+
+      // Pending receivables while December invoice is open: open invoice (1450) + downPayment (200) + Jan inst#2 (200)
+      val decPendingBeforePay = com.example.data.model.FinancialAggregator.collectAllPendingReceivables(
+          tickets = emptyList(),
+          contractInvoices = listOf(generatedInvoice),
+          sales = listOf(cashLinkedSale, repo.sales.value.first { it.id == installmentLinkedSale.id }),
+          nowMillis = billingMillis
+      )
+      org.junit.Assert.assertTrue(decPendingBeforePay.any { it.id == "pending_contract_${generatedInvoice.id}" })
+      org.junit.Assert.assertTrue(decPendingBeforePay.any { it.id.startsWith("pending_sale_inst_${installmentLinkedSale.id}_") })
+      org.junit.Assert.assertFalse(decPendingBeforePay.any { it.id == "pending_sale_cash_${cashLinkedSale.id}" })
+
+      // Confirming December invoice payment settles cash sale + ONLY Parcela 1/2
+      val settlementResult = repo.saveContractInvoiceWithSettlement(
+          generatedInvoice.copy(isPaid = true, paidAt = paidMillis)
+      )
+      assertEquals(2, settlementResult.settledSales.size)
+
+      val settledCash = repo.sales.value.first { it.id == cashLinkedSale.id }
+      org.junit.Assert.assertTrue(settledCash.isCashPaid)
+      org.junit.Assert.assertTrue(settledCash.isFullyPaid)
+      assertEquals(paidMillis, settledCash.cashPaidAt)
+      assertEquals(generatedInvoice.id, settledCash.paidViaContractInvoiceId)
+
+      val afterDecPayParcelado = repo.sales.value.first { it.id == installmentLinkedSale.id }
+      org.junit.Assert.assertFalse(afterDecPayParcelado.downPaymentPaid)
+      org.junit.Assert.assertTrue(afterDecPayParcelado.installments[0].isPaid)
+      assertEquals(paidMillis, afterDecPayParcelado.installments[0].paidAt)
+      assertEquals(generatedInvoice.id, afterDecPayParcelado.installments[0].paidViaContractInvoiceId)
+      org.junit.Assert.assertFalse(afterDecPayParcelado.installments[1].isPaid)
+      org.junit.Assert.assertFalse(afterDecPayParcelado.isFullyPaid)
+
+      // FinancialAggregator must NOT double count the included cash sale or Parcela 1/2 alongside invoice.amount
+      val decSummary = com.example.data.model.FinancialAggregator.buildSummary(
+          tickets = emptyList(),
+          contractInvoices = listOf(settlementResult.invoice),
+          sales = listOf(settledCash, afterDecPayParcelado),
+          period = com.example.data.model.FinancialPeriod.MES,
+          selectedYear = 2026,
+          selectedMonthZeroBased = java.util.Calendar.DECEMBER
+      )
+      assertEquals(1, decSummary.entries.size)
+      assertEquals(1450.0, decSummary.totalReceived, 0.01)
+
+      // Next month (January 2027) auto-generates with ONLY Parcela 2/2 (200.0)
+      val janMillis = java.util.Calendar.getInstance().apply {
+        set(2027, java.util.Calendar.JANUARY, 10, 10, 0, 0)
+        set(java.util.Calendar.MILLISECOND, 0)
+      }.timeInMillis
+      val janPaidMillis = janMillis + 86_400_000L
+      val janGenerated = repo.processDueContractInvoices(referenceNowMillis = janMillis)
+      val janInvoice = janGenerated.first { it.contractId == savedContract.id }
+      assertEquals(1, janInvoice.includedSales.size)
+      assertEquals(2, janInvoice.includedSales.first().installmentNumber)
+      assertEquals(1200.0, janInvoice.amount, 0.01) // 1000 contract + 200 inst#2
+
+      val janSettlement = repo.saveContractInvoiceWithSettlement(
+          janInvoice.copy(isPaid = true, paidAt = janPaidMillis)
+      )
+      val afterJanPayParcelado = repo.sales.value.first { it.id == installmentLinkedSale.id }
+      org.junit.Assert.assertTrue(afterJanPayParcelado.installments[0].isPaid)
+      org.junit.Assert.assertTrue(afterJanPayParcelado.installments[1].isPaid)
+      assertEquals(janInvoice.id, afterJanPayParcelado.installments[1].paidViaContractInvoiceId)
+
+      val janSummary = com.example.data.model.FinancialAggregator.buildSummary(
+          tickets = emptyList(),
+          contractInvoices = listOf(settlementResult.invoice, janSettlement.invoice),
+          sales = listOf(settledCash, afterJanPayParcelado),
+          period = com.example.data.model.FinancialPeriod.MES,
+          selectedYear = 2027,
+          selectedMonthZeroBased = java.util.Calendar.JANUARY
+      )
+      assertEquals(1, janSummary.entries.size)
+      assertEquals(1200.0, janSummary.totalReceived, 0.01)
+
+      // Reopening December invoice reverts ONLY cash sale and Parcela 1/2 (Parcela 2/2 stays paid via Jan invoice!)
+      repo.saveContractInvoiceWithSettlement(
+          settlementResult.invoice.copy(isPaid = false, paidAt = null)
+      )
+      val revertedCash = repo.sales.value.first { it.id == cashLinkedSale.id }
+      org.junit.Assert.assertFalse(revertedCash.isCashPaid)
+      org.junit.Assert.assertFalse(revertedCash.isFullyPaid)
+      assertEquals(null, revertedCash.paidViaContractInvoiceId)
+
+      val revertedParcelado = repo.sales.value.first { it.id == installmentLinkedSale.id }
+      org.junit.Assert.assertFalse(revertedParcelado.installments[0].isPaid)
+      assertEquals(null, revertedParcelado.installments[0].paidViaContractInvoiceId)
+      org.junit.Assert.assertTrue(revertedParcelado.installments[1].isPaid)
+      assertEquals(janInvoice.id, revertedParcelado.installments[1].paidViaContractInvoiceId)
+    }
+  }
+
+  @Test
+  fun `parcelada sale aligns monthly installments to client contract due day and monthly invoices`() {
+    val saleDateMillis = java.util.Calendar.getInstance().apply {
+      set(2027, java.util.Calendar.JANUARY, 5, 10, 0, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    val jan15Millis = java.util.Calendar.getInstance().apply {
+      set(2027, java.util.Calendar.JANUARY, 15, 9, 0, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    val contractDay30 = com.example.data.model.ClientContract(
+        id = 12L,
+        contractNumber = "#CTR-30",
+        clientId = 90L,
+        clientName = "Loja Centro",
+        title = "Suporte Mensal",
+        amount = 800.0,
+        dueDay = 30,
+        nextBillingDate = java.util.Calendar.getInstance().apply {
+          set(2027, java.util.Calendar.JANUARY, 30, 9, 0, 0)
+          set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis,
+        recurrence = com.example.data.model.ContractRecurrence.MENSAL,
+        status = com.example.data.model.ContractStatus.ATIVO
+    )
+
+    val schedule30 = com.example.data.model.ContractBillingHelper.resolveAlignedBillingScheduleForSale(
+        contract = contractDay30,
+        clientId = 90L,
+        clientName = "Loja Centro",
+        contracts = listOf(contractDay30),
+        contractInvoices = emptyList(),
+        saleDateMillis = saleDateMillis
+    )
+    assertEquals(30, schedule30.dueDay)
+    val alignedInstallments = com.example.data.model.ContractBillingHelper.generateContractAlignedInstallments(
+        totalAmount = 900.0,
+        downPayment = 0.0,
+        installmentCount = 3,
+        schedule = schedule30
+    )
+    assertEquals(3, alignedInstallments.size)
+
+    val cal = java.util.Calendar.getInstance()
+    cal.timeInMillis = alignedInstallments[0].dueDate
+    assertEquals(java.util.Calendar.JANUARY, cal.get(java.util.Calendar.MONTH))
+    assertEquals(30, cal.get(java.util.Calendar.DAY_OF_MONTH))
+
+    cal.timeInMillis = alignedInstallments[1].dueDate
+    assertEquals(java.util.Calendar.FEBRUARY, cal.get(java.util.Calendar.MONTH))
+    assertEquals(28, cal.get(java.util.Calendar.DAY_OF_MONTH))
+
+    // Recovers to day 30 in March instead of staying stuck on day 28
+    cal.timeInMillis = alignedInstallments[2].dueDate
+    assertEquals(java.util.Calendar.MARCH, cal.get(java.util.Calendar.MONTH))
+    assertEquals(30, cal.get(java.util.Calendar.DAY_OF_MONTH))
+
+    // Also aligns to client's monthly invoices even when no explicit contract object is selected
+    val existingOpenInvoice = com.example.data.model.ContractInvoice(
+        id = 71L,
+        invoiceNumber = "#FAT-71",
+        contractId = 99L,
+        contractNumber = "#CTR-99",
+        clientId = 91L,
+        clientName = "Cliente Avulso Fatura",
+        title = "Plano Mensal",
+        referenceLabel = "Janeiro/2027",
+        periodStartAt = saleDateMillis,
+        periodEndAt = jan15Millis + 15 * 86_400_000L,
+        dueDate = jan15Millis,
+        amount = 500.0,
+        isPaid = false
+    )
+    val invoiceOnlySchedule = com.example.data.model.ContractBillingHelper.resolveAlignedBillingScheduleForSale(
+        contract = null,
+        clientId = 91L,
+        clientName = "Cliente Avulso Fatura",
+        contracts = emptyList(),
+        contractInvoices = listOf(existingOpenInvoice),
+        saleDateMillis = saleDateMillis
+    )
+    org.junit.Assert.assertTrue(invoiceOnlySchedule.hasMonthlyInvoices)
+    assertEquals(15, invoiceOnlySchedule.dueDay)
+    cal.timeInMillis = invoiceOnlySchedule.firstDueDate
+    assertEquals(java.util.Calendar.JANUARY, cal.get(java.util.Calendar.MONTH))
+    assertEquals(15, cal.get(java.util.Calendar.DAY_OF_MONTH))
+  }
+
+  @Test
+  fun financialCostsPersistenceAggregationAndPdfTest() = kotlinx.coroutines.runBlocking {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    context.getSharedPreferences("techdesk_backup_prefs", android.content.Context.MODE_PRIVATE)
+      .edit()
+      .putBoolean("user_backup_applied_v1", true)
+      .commit()
+    val dbFile = java.io.File(context.filesDir, "techdesk_database.json")
+    if (dbFile.exists()) dbFile.delete()
+
+    val repo = com.example.data.repository.TechDeskRepository(context)
+    val dec2026 = java.util.Calendar.getInstance().apply {
+      set(2026, java.util.Calendar.DECEMBER, 10, 14, 0, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val nov2026 = java.util.Calendar.getInstance().apply {
+      set(2026, java.util.Calendar.NOVEMBER, 18, 10, 0, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    val sale = repo.saveSale(
+      com.example.data.model.Sale(
+        id = 0L,
+        saleNumber = "#VND-301",
+        clientId = 50L,
+        clientName = "Cliente Hardware Ltda",
+        title = "Notebook Corporativo + SSD",
+        items = listOf(com.example.data.model.SaleItem(1L, "Notebook", 1.0, 3500.0)),
+        paymentType = com.example.data.model.SalePaymentType.A_VISTA,
+        isCashPaid = true,
+        cashPaidAt = dec2026,
+        saleDate = dec2026
+      )
+    )
+
+    val equipCost = repo.saveCost(
+      com.example.data.model.FinancialCost(
+        id = 0L,
+        costNumber = "",
+        category = com.example.data.model.CostCategory.EQUIPAMENTO_VENDA,
+        description = "Custo Notebook Distribuidora",
+        amount = 2100.0,
+        costDate = dec2026,
+        supplierOrProvider = "Distribuidora Tech",
+        paymentMethod = com.example.data.model.SalePaymentMethod.PIX,
+        linkedSaleId = sale.id,
+        linkedSaleNumber = sale.saleNumber,
+        linkedSaleTitle = sale.title,
+        linkedSaleClientName = sale.clientName
+      )
+    )
+    val outsourcedCost = repo.saveCost(
+      com.example.data.model.FinancialCost(
+        id = 0L,
+        costNumber = "",
+        category = com.example.data.model.CostCategory.SERVICO_TERCEIRIZADO,
+        description = "Instalação terceirizada de rede",
+        amount = 250.0,
+        costDate = dec2026,
+        supplierOrProvider = "Parceiro Cabeamento"
+      )
+    )
+    val transportCost = repo.saveCost(
+      com.example.data.model.FinancialCost(
+        id = 0L,
+        costNumber = "",
+        category = com.example.data.model.CostCategory.TRANSPORTE_APP,
+        description = "Uber atendimento cliente",
+        amount = 45.0,
+        costDate = dec2026,
+        supplierOrProvider = "Uber"
+      )
+    )
+    val deliveryCost = repo.saveCost(
+      com.example.data.model.FinancialCost(
+        id = 0L,
+        costNumber = "",
+        category = com.example.data.model.CostCategory.ENTREGA_FRETE,
+        description = "Motoboy entrega notebook",
+        amount = 35.0,
+        costDate = dec2026,
+        supplierOrProvider = "Lalamove",
+        linkedSaleId = sale.id,
+        linkedSaleNumber = sale.saleNumber,
+        linkedSaleClientName = sale.clientName
+      )
+    )
+    val novCost = repo.saveCost(
+      com.example.data.model.FinancialCost(
+        id = 0L,
+        costNumber = "",
+        category = com.example.data.model.CostCategory.OUTROS,
+        description = "Despesa mês anterior",
+        amount = 100.0,
+        costDate = nov2026
+      )
+    )
+
+    assertEquals("#CST-1001", equipCost.costNumber)
+    assertEquals("#CST-1005", novCost.costNumber)
+    assertEquals("#CST-1006", repo.getNextCostNumber())
+
+    // Reload repository & verify persistence + BackupManager serialization
+    val reloadedRepo = com.example.data.repository.TechDeskRepository(context)
+    assertEquals(5, reloadedRepo.costs.value.size)
+    val reloadedEquip = reloadedRepo.costs.value.first { it.id == equipCost.id }
+    assertEquals(com.example.data.model.CostCategory.EQUIPAMENTO_VENDA, reloadedEquip.category)
+    assertEquals(sale.id, reloadedEquip.linkedSaleId)
+    assertEquals("#VND-301", reloadedEquip.linkedSaleNumber)
+
+    val backupJson = com.example.util.BackupManager.createBackupJson(
+      clients = reloadedRepo.clients.value,
+      tickets = reloadedRepo.tickets.value,
+      companyProfile = reloadedRepo.companyProfile.value,
+      quotes = reloadedRepo.quotes.value,
+      contracts = reloadedRepo.contracts.value,
+      contractInvoices = reloadedRepo.contractInvoices.value,
+      sales = reloadedRepo.sales.value,
+      costs = reloadedRepo.costs.value
+    )
+    org.junit.Assert.assertTrue(backupJson.contains("\"costNumber\": \"#CST-1001\""))
+    org.junit.Assert.assertTrue(backupJson.contains("\"linkedSaleNumber\": \"#VND-301\""))
+
+    // FinancialAggregator accounting for December 2026
+    val decSummary = com.example.data.model.FinancialAggregator.buildSummary(
+      tickets = emptyList(),
+      contractInvoices = emptyList(),
+      sales = reloadedRepo.sales.value,
+      period = com.example.data.model.FinancialPeriod.MES,
+      selectedYear = 2026,
+      selectedMonthZeroBased = java.util.Calendar.DECEMBER,
+      nowMillis = dec2026,
+      costs = reloadedRepo.costs.value
+    )
+
+    // Received in Dec = 3500.0; Costs in Dec = 2100 + 250 + 45 + 35 = 2430.0; Net = 1070.0
+    assertEquals(3500.0, decSummary.totalReceived, 0.01)
+    assertEquals(2430.0, decSummary.totalCosts, 0.01)
+    assertEquals(1070.0, decSummary.netProfit, 0.01)
+    assertEquals(2135.0, decSummary.totalSaleLinkedCosts, 0.01) // equipCost (2100) + deliveryCost linked to sale (35)
+    assertEquals(4, decSummary.costEntries.size)
+    assertEquals(4, decSummary.costCategoryStats.size)
+
+    // Monthly points should capture Nov (100.0 cost) and Dec (2430.0 cost, 3500.0 rev)
+    val novPoint = decSummary.monthlyPoints.first { it.year == 2026 && it.monthZeroBased == java.util.Calendar.NOVEMBER }
+    val decPoint = decSummary.monthlyPoints.first { it.year == 2026 && it.monthZeroBased == java.util.Calendar.DECEMBER }
+    assertEquals(100.0, novPoint.costAmount, 0.01)
+    assertEquals(2430.0, decPoint.costAmount, 0.01)
+    assertEquals(1070.0, decPoint.netAmount, 0.01)
+
+    // Todos period accounts for all 5 costs (2530.0)
+    val allSummary = com.example.data.model.FinancialAggregator.buildSummary(
+      tickets = emptyList(),
+      contractInvoices = emptyList(),
+      sales = reloadedRepo.sales.value,
+      period = com.example.data.model.FinancialPeriod.TODOS,
+      selectedYear = 2026,
+      selectedMonthZeroBased = java.util.Calendar.DECEMBER,
+      nowMillis = dec2026,
+      costs = reloadedRepo.costs.value
+    )
+    assertEquals(2530.0, allSummary.totalCosts, 0.01)
+    assertEquals(970.0, allSummary.netProfit, 0.01)
+
+    // Verify financial PDF KPI lines include Recebido, Custos, and Saldo Líquido
+    val pdfKpiLines = com.example.util.ExportHelper.buildFinancialPdfKpiLines(decSummary)
+    org.junit.Assert.assertTrue(pdfKpiLines.any { it.contains("RECEBIDO (1x)") && it.contains("3.500,00") })
+    org.junit.Assert.assertTrue(pdfKpiLines.any { it.contains("CUSTOS (4x)") && it.contains("-R$") && it.contains("2.430,00") })
+    org.junit.Assert.assertTrue(pdfKpiLines.any { it.contains("SALDO LÍQUIDO") && it.contains("1.070,00") })
+
+    // Delete cost updates persistence cleanly and restore brings all 5 costs back
+    reloadedRepo.deleteCost(transportCost.id)
+    assertEquals(4, reloadedRepo.costs.value.size)
+
+    val restored = reloadedRepo.restoreFromJsonString(backupJson)
+    org.junit.Assert.assertTrue(restored)
+    assertEquals(5, reloadedRepo.costs.value.size)
+  }
 }
+

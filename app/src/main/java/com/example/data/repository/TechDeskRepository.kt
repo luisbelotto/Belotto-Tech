@@ -19,8 +19,32 @@ data class AppNotification(
     val isRead: Boolean = false
 )
 
+data class LocalDatabaseSnapshot(
+    val clients: List<Client>,
+    val tickets: List<Ticket>,
+    val quotes: List<Quote>,
+    val contracts: List<ClientContract>,
+    val contractInvoices: List<ContractInvoice>,
+    val sales: List<Sale>,
+    val costs: List<FinancialCost>,
+    val companyProfile: CompanyProfile,
+    val notifications: List<AppNotification>
+)
+
 class TechDeskRepository(private val context: Context) {
     private val dataFile = File(context.filesDir, "techdesk_database.json")
+    private val idCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile
+    var useCollisionSafeIds: Boolean = false
+
+    private fun nextEntityId(currentMax: Long): Long {
+        return if (!useCollisionSafeIds) {
+            if (currentMax <= 0L) 1L else currentMax + 1L
+        } else {
+            val candidate = System.currentTimeMillis() * 100L + (idCounter.incrementAndGet() % 100L)
+            maxOf(candidate, currentMax + 1L)
+        }
+    }
 
     private val _tickets = MutableStateFlow<List<Ticket>>(emptyList())
     val tickets: StateFlow<List<Ticket>> = _tickets.asStateFlow()
@@ -39,6 +63,9 @@ class TechDeskRepository(private val context: Context) {
 
     private val _sales = MutableStateFlow<List<Sale>>(emptyList())
     val sales: StateFlow<List<Sale>> = _sales.asStateFlow()
+
+    private val _costs = MutableStateFlow<List<FinancialCost>>(emptyList())
+    val costs: StateFlow<List<FinancialCost>> = _costs.asStateFlow()
 
     private val _companyProfile = MutableStateFlow(CompanyProfile())
     val companyProfile: StateFlow<CompanyProfile> = _companyProfile.asStateFlow()
@@ -170,7 +197,8 @@ class TechDeskRepository(private val context: Context) {
                             }
                         },
                         quoteDiscount = obj.optDouble("quoteDiscount", 0.0),
-                        fiscalNoteAttachments = parseAttachmentsArray(obj.optJSONArray("fiscalNoteAttachments"))
+                        fiscalNoteAttachments = parseAttachmentsArray(obj.optJSONArray("fiscalNoteAttachments")),
+                        isDurationManuallyAdjusted = obj.optBoolean("isDurationManuallyAdjusted", false)
                     )
                 )
             }
@@ -362,7 +390,10 @@ class TechDeskRepository(private val context: Context) {
                                 saleNumber = sObj.optString("saleNumber", ""),
                                 title = sObj.optString("title", ""),
                                 amount = sObj.optDouble("amount", 0.0),
-                                summary = sObj.optString("summary", "")
+                                summary = sObj.optString("summary", ""),
+                                installmentId = if (sObj.has("installmentId") && !sObj.isNull("installmentId")) sObj.getLong("installmentId") else null,
+                                installmentNumber = if (sObj.has("installmentNumber") && !sObj.isNull("installmentNumber")) sObj.getInt("installmentNumber") else null,
+                                totalInstallments = if (sObj.has("totalInstallments") && !sObj.isNull("totalInstallments")) sObj.getInt("totalInstallments") else null
                             )
                         )
                     }
@@ -432,7 +463,8 @@ class TechDeskRepository(private val context: Context) {
                             paidAt = if (instObj.has("paidAt") && !instObj.isNull("paidAt")) instObj.getLong("paidAt") else null,
                             paymentMethod = instObj.optString("paymentMethod", ""),
                             dueReminderSentAt = if (instObj.has("dueReminderSentAt") && !instObj.isNull("dueReminderSentAt")) instObj.getLong("dueReminderSentAt") else null,
-                            overdueReminderSentAt = if (instObj.has("overdueReminderSentAt") && !instObj.isNull("overdueReminderSentAt")) instObj.getLong("overdueReminderSentAt") else null
+                            overdueReminderSentAt = if (instObj.has("overdueReminderSentAt") && !instObj.isNull("overdueReminderSentAt")) instObj.getLong("overdueReminderSentAt") else null,
+                            paidViaContractInvoiceId = if (instObj.has("paidViaContractInvoiceId") && !instObj.isNull("paidViaContractInvoiceId")) instObj.getLong("paidViaContractInvoiceId") else null
                         )
                     )
                 }
@@ -469,11 +501,49 @@ class TechDeskRepository(private val context: Context) {
                         notes = obj.optString("notes", ""),
                         saleDate = obj.optLong("saleDate", System.currentTimeMillis()),
                         isCashPaid = obj.optBoolean("isCashPaid", false),
-                        cashPaidAt = if (obj.has("cashPaidAt") && !obj.isNull("cashPaidAt")) obj.getLong("cashPaidAt") else null
+                        cashPaidAt = if (obj.has("cashPaidAt") && !obj.isNull("cashPaidAt")) obj.getLong("cashPaidAt") else null,
+                        linkedContractId = if (obj.has("linkedContractId") && !obj.isNull("linkedContractId")) obj.getLong("linkedContractId") else null,
+                        linkedContractNumber = obj.optString("linkedContractNumber", ""),
+                        linkedContractTitle = obj.optString("linkedContractTitle", ""),
+                        paidViaContractInvoiceId = if (obj.has("paidViaContractInvoiceId") && !obj.isNull("paidViaContractInvoiceId")) obj.getLong("paidViaContractInvoiceId") else null
                     )
                 )
             }
             _sales.value = salesList
+
+            // Financial Costs
+            val costsList = mutableListOf<FinancialCost>()
+            val costsArray = root.optJSONArray("costs") ?: JSONArray()
+            for (i in 0 until costsArray.length()) {
+                val obj = costsArray.getJSONObject(i)
+                costsList.add(
+                    FinancialCost(
+                        id = obj.getLong("id"),
+                        costNumber = obj.optString("costNumber", "#CST-${1001 + i}"),
+                        category = try {
+                            CostCategory.valueOf(obj.optString("category", CostCategory.OUTROS.name))
+                        } catch (_: Exception) {
+                            CostCategory.OUTROS
+                        },
+                        description = obj.optString("description", ""),
+                        amount = obj.optDouble("amount", 0.0),
+                        costDate = obj.optLong("costDate", System.currentTimeMillis()),
+                        supplierOrProvider = obj.optString("supplierOrProvider", ""),
+                        paymentMethod = try {
+                            SalePaymentMethod.valueOf(obj.optString("paymentMethod", SalePaymentMethod.PIX.name))
+                        } catch (_: Exception) {
+                            SalePaymentMethod.PIX
+                        },
+                        linkedSaleId = if (obj.has("linkedSaleId") && !obj.isNull("linkedSaleId")) obj.getLong("linkedSaleId") else null,
+                        linkedSaleNumber = obj.optString("linkedSaleNumber", ""),
+                        linkedSaleTitle = obj.optString("linkedSaleTitle", ""),
+                        linkedSaleClientName = obj.optString("linkedSaleClientName", ""),
+                        notes = obj.optString("notes", ""),
+                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                    )
+                )
+            }
+            _costs.value = costsList.sortedByDescending { it.costDate }
 
         } catch (e: Exception) {
             e.printStackTrace()
@@ -631,6 +701,9 @@ class TechDeskRepository(private val context: Context) {
                 if (t.fiscalNoteAttachments.isNotEmpty()) {
                     obj.put("fiscalNoteAttachments", serializeAttachmentsArray(t.fiscalNoteAttachments))
                 }
+                if (t.isDurationManuallyAdjusted) {
+                    obj.put("isDurationManuallyAdjusted", true)
+                }
                 ticketsArray.put(obj)
             }
             root.put("tickets", ticketsArray)
@@ -777,6 +850,9 @@ class TechDeskRepository(private val context: Context) {
                         sObj.put("title", s.title)
                         sObj.put("amount", s.amount)
                         sObj.put("summary", s.summary)
+                        if (s.installmentId != null) sObj.put("installmentId", s.installmentId)
+                        if (s.installmentNumber != null) sObj.put("installmentNumber", s.installmentNumber)
+                        if (s.totalInstallments != null) sObj.put("totalInstallments", s.totalInstallments)
                         includedSalesArr.put(sObj)
                     }
                     obj.put("includedSales", includedSalesArr)
@@ -830,6 +906,7 @@ class TechDeskRepository(private val context: Context) {
                     instObj.put("paymentMethod", inst.paymentMethod)
                     if (inst.dueReminderSentAt != null) instObj.put("dueReminderSentAt", inst.dueReminderSentAt)
                     if (inst.overdueReminderSentAt != null) instObj.put("overdueReminderSentAt", inst.overdueReminderSentAt)
+                    if (inst.paidViaContractInvoiceId != null) instObj.put("paidViaContractInvoiceId", inst.paidViaContractInvoiceId)
                     instArr.put(instObj)
                 }
                 obj.put("installments", instArr)
@@ -837,9 +914,35 @@ class TechDeskRepository(private val context: Context) {
                 obj.put("saleDate", sale.saleDate)
                 obj.put("isCashPaid", sale.isCashPaid)
                 if (sale.cashPaidAt != null) obj.put("cashPaidAt", sale.cashPaidAt)
+                if (sale.linkedContractId != null) obj.put("linkedContractId", sale.linkedContractId)
+                if (sale.linkedContractNumber.isNotBlank()) obj.put("linkedContractNumber", sale.linkedContractNumber)
+                if (sale.linkedContractTitle.isNotBlank()) obj.put("linkedContractTitle", sale.linkedContractTitle)
+                if (sale.paidViaContractInvoiceId != null) obj.put("paidViaContractInvoiceId", sale.paidViaContractInvoiceId)
                 salesArray.put(obj)
             }
             root.put("sales", salesArray)
+
+            // Financial Costs
+            val costsArray = JSONArray()
+            _costs.value.forEach { cost ->
+                val obj = JSONObject()
+                obj.put("id", cost.id)
+                obj.put("costNumber", cost.costNumber)
+                obj.put("category", cost.category.name)
+                obj.put("description", cost.description)
+                obj.put("amount", cost.amount)
+                obj.put("costDate", cost.costDate)
+                obj.put("supplierOrProvider", cost.supplierOrProvider)
+                obj.put("paymentMethod", cost.paymentMethod.name)
+                if (cost.linkedSaleId != null) obj.put("linkedSaleId", cost.linkedSaleId)
+                if (cost.linkedSaleNumber.isNotBlank()) obj.put("linkedSaleNumber", cost.linkedSaleNumber)
+                if (cost.linkedSaleTitle.isNotBlank()) obj.put("linkedSaleTitle", cost.linkedSaleTitle)
+                if (cost.linkedSaleClientName.isNotBlank()) obj.put("linkedSaleClientName", cost.linkedSaleClientName)
+                obj.put("notes", cost.notes)
+                obj.put("createdAt", cost.createdAt)
+                costsArray.put(obj)
+            }
+            root.put("costs", costsArray)
 
             dataFile.writeText(root.toString(2))
         } catch (e: Exception) {
@@ -868,7 +971,11 @@ class TechDeskRepository(private val context: Context) {
             current[index] = normalizedTicket
             normalizedTicket
         } else {
-            val newId = if (current.isEmpty()) 1L else (current.maxOf { it.id } + 1)
+            val newId = if (normalizedTicket.id > 0L && current.none { it.id == normalizedTicket.id }) {
+                normalizedTicket.id
+            } else {
+                nextEntityId(current.maxOfOrNull { it.id } ?: 0L)
+            }
             val finalTicketNumber = if (normalizedTicket.ticketNumber.isBlank()) {
                 getNextTicketNumber()
             } else {
@@ -895,7 +1002,11 @@ class TechDeskRepository(private val context: Context) {
             current[index] = client
             client
         } else {
-            val newId = if (current.isEmpty()) 1L else (current.maxOf { it.id } + 1)
+            val newId = if (client.id > 0L && current.none { it.id == client.id }) {
+                client.id
+            } else {
+                nextEntityId(current.maxOfOrNull { it.id } ?: 0L)
+            }
             val newClient = client.copy(id = newId)
             current.add(0, newClient)
             newClient
@@ -926,7 +1037,11 @@ class TechDeskRepository(private val context: Context) {
             current[index] = quote
             quote
         } else {
-            val newId = if (current.isEmpty()) 1L else (current.maxOf { it.id } + 1)
+            val newId = if (quote.id > 0L && current.none { it.id == quote.id }) {
+                quote.id
+            } else {
+                nextEntityId(current.maxOfOrNull { it.id } ?: 0L)
+            }
             val finalQuoteNumber = if (quote.quoteNumber.isBlank()) {
                 getNextQuoteNumber()
             } else {
@@ -1216,7 +1331,11 @@ class TechDeskRepository(private val context: Context) {
             current[index] = contract
             contract
         } else {
-            val newId = if (current.isEmpty()) 1L else (current.maxOf { it.id } + 1)
+            val newId = if (contract.id > 0L && current.none { it.id == contract.id }) {
+                contract.id
+            } else {
+                nextEntityId(current.maxOfOrNull { it.id } ?: 0L)
+            }
             val finalNumber = contract.contractNumber.ifBlank { getNextContractNumber() }
             val newContract = contract.copy(id = newId, contractNumber = finalNumber)
             current.add(0, newContract)
@@ -1232,22 +1351,274 @@ class TechDeskRepository(private val context: Context) {
         saveData()
     }
 
-    suspend fun saveContractInvoice(invoice: ContractInvoice): ContractInvoice = withContext(Dispatchers.IO) {
-        val current = _contractInvoices.value.toMutableList()
-        val index = current.indexOfFirst { it.id == invoice.id && invoice.id != 0L }
-        val saved = if (index >= 0) {
-            current[index] = invoice
-            invoice
-        } else {
-            val newId = if (current.isEmpty()) 1L else (current.maxOf { it.id } + 1)
-            val finalNumber = invoice.invoiceNumber.ifBlank { getNextContractInvoiceNumber() }
-            val newInvoice = invoice.copy(id = newId, invoiceNumber = finalNumber)
-            current.add(0, newInvoice)
-            newInvoice
+    data class ContractInvoiceSettlementResult(
+        val invoice: ContractInvoice,
+        val settledSales: List<Sale>
+    )
+
+    suspend fun saveContractInvoice(invoice: ContractInvoice): ContractInvoice =
+        saveContractInvoiceWithSettlement(invoice).invoice
+
+    suspend fun saveContractInvoiceWithSettlement(invoice: ContractInvoice): ContractInvoiceSettlementResult =
+        withContext(Dispatchers.IO) {
+            val normalizedInvoice = when {
+                invoice.isPaid && invoice.paidAt == null -> invoice.copy(paidAt = System.currentTimeMillis())
+                !invoice.isPaid && invoice.paidAt != null -> invoice.copy(paidAt = null)
+                else -> invoice
+            }
+
+            val currentInvoices = _contractInvoices.value.toMutableList()
+            val index = currentInvoices.indexOfFirst { it.id == normalizedInvoice.id && normalizedInvoice.id != 0L }
+            val previousInvoice = if (index >= 0) currentInvoices[index] else null
+            val saved = if (index >= 0) {
+                currentInvoices[index] = normalizedInvoice
+                normalizedInvoice
+            } else {
+                val newId = if (normalizedInvoice.id > 0L && currentInvoices.none { it.id == normalizedInvoice.id }) {
+                    normalizedInvoice.id
+                } else {
+                    nextEntityId(currentInvoices.maxOfOrNull { it.id } ?: 0L)
+                }
+                val finalNumber = normalizedInvoice.invoiceNumber.ifBlank { getNextContractInvoiceNumber() }
+                val newInvoice = normalizedInvoice.copy(id = newId, invoiceNumber = finalNumber)
+                currentInvoices.add(0, newInvoice)
+                newInvoice
+            }
+            _contractInvoices.value = currentInvoices
+
+            val newlySettledSales = mutableListOf<Sale>()
+            val salesSnapshot = _sales.value
+            var salesChanged = false
+
+            if (saved.isPaid) {
+                val effectivePaidAt = saved.paidAt ?: System.currentTimeMillis()
+                val includedBySaleId = saved.includedSales.groupBy { it.saleId }
+                val otherInvoices = currentInvoices.filter { it.id != saved.id }
+                val otherInvoicedInstallmentIds = otherInvoices
+                    .asSequence()
+                    .flatMap { it.includedSales.asSequence() }
+                    .mapNotNull { it.installmentId }
+                    .toSet()
+                val otherFullSaleIds = otherInvoices
+                    .asSequence()
+                    .flatMap { it.includedSales.asSequence() }
+                    .filter { it.installmentId == null }
+                    .map { it.saleId }
+                    .toSet()
+
+                val updatedSales = salesSnapshot.map { sale ->
+                    val includedEntries = includedBySaleId[sale.id].orEmpty()
+                    val wasSettledByThisInvoice = sale.paidViaContractInvoiceId == saved.id ||
+                        sale.installments.any { it.paidViaContractInvoiceId == saved.id }
+
+                    var targetSale = sale
+                    var settledThisRound = false
+
+                    if (includedEntries.isNotEmpty()) {
+                        when (sale.paymentType) {
+                            SalePaymentType.A_VISTA -> {
+                                if (!sale.isCashPaid) {
+                                    targetSale = settleSaleViaContractInvoice(sale, saved, effectivePaidAt, targetInstallmentIds = null)
+                                    settledThisRound = true
+                                }
+                            }
+                            SalePaymentType.PARCELADO -> {
+                                val explicitInstIds = includedEntries.mapNotNull { it.installmentId }.toSet()
+                                if (explicitInstIds.isNotEmpty()) {
+                                    val hasOpenTargets = sale.installments.any { !it.isPaid && it.id in explicitInstIds }
+                                    if (hasOpenTargets) {
+                                        targetSale = settleSaleViaContractInvoice(sale, saved, effectivePaidAt, targetInstallmentIds = explicitInstIds)
+                                        settledThisRound = true
+                                    }
+                                } else if (!sale.isFullyPaid) {
+                                    targetSale = settleSaleViaContractInvoice(sale, saved, effectivePaidAt, targetInstallmentIds = null)
+                                    settledThisRound = true
+                                }
+                            }
+                        }
+                    } else if (sale.linkedContractId == saved.contractId && !sale.isFullyPaid && sale.id !in otherFullSaleIds) {
+                        when (sale.paymentType) {
+                            SalePaymentType.A_VISTA -> {
+                                targetSale = settleSaleViaContractInvoice(sale, saved, effectivePaidAt, targetInstallmentIds = null)
+                                settledThisRound = true
+                            }
+                            SalePaymentType.PARCELADO -> {
+                                val matchingInstIds = ContractBillingHelper.findMatchingOpenInstallmentsForInvoice(
+                                    sale = sale,
+                                    periodStartAt = saved.periodStartAt,
+                                    periodEndAt = saved.periodEndAt,
+                                    invoiceDueDate = saved.dueDate,
+                                    excludedInstallmentIds = otherInvoicedInstallmentIds
+                                ).map { it.id }.toSet()
+                                if (matchingInstIds.isNotEmpty()) {
+                                    targetSale = settleSaleViaContractInvoice(sale, saved, effectivePaidAt, targetInstallmentIds = matchingInstIds)
+                                    settledThisRound = true
+                                }
+                            }
+                        }
+                    }
+
+                    if (settledThisRound) {
+                        salesChanged = true
+                        newlySettledSales.add(targetSale)
+                        targetSale
+                    } else if (wasSettledByThisInvoice && previousInvoice?.paidAt != effectivePaidAt) {
+                        val synced = syncSettledSalePaidDate(sale, saved, effectivePaidAt)
+                        if (synced != sale) {
+                            salesChanged = true
+                        }
+                        synced
+                    } else {
+                        sale
+                    }
+                }
+                if (salesChanged) {
+                    _sales.value = updatedSales
+                }
+            } else if (previousInvoice?.isPaid == true && !saved.isPaid) {
+                val updatedSales = salesSnapshot.map { sale ->
+                    if (sale.paidViaContractInvoiceId == saved.id || sale.installments.any { it.paidViaContractInvoiceId == saved.id }) {
+                        val reverted = revertSaleSettlementFromContractInvoice(sale, previousInvoice)
+                        if (reverted != sale) {
+                            salesChanged = true
+                        }
+                        reverted
+                    } else {
+                        sale
+                    }
+                }
+                if (salesChanged) {
+                    _sales.value = updatedSales
+                }
+            }
+
+            saveData()
+            ContractInvoiceSettlementResult(invoice = saved, settledSales = newlySettledSales)
         }
-        _contractInvoices.value = current
-        saveData()
-        saved
+
+    private fun settleSaleViaContractInvoice(
+        sale: Sale,
+        invoice: ContractInvoice,
+        paidAtMillis: Long,
+        targetInstallmentIds: Set<Long>?
+    ): Sale {
+        return when (sale.paymentType) {
+            SalePaymentType.A_VISTA -> {
+                sale.copy(
+                    isCashPaid = true,
+                    cashPaidAt = paidAtMillis,
+                    paidViaContractInvoiceId = invoice.id
+                )
+            }
+            SalePaymentType.PARCELADO -> {
+                val baseInstallments = if (sale.installments.isEmpty()) {
+                    SaleBillingHelper.generateInstallments(
+                        totalAmount = sale.totalAmount,
+                        downPayment = sale.downPayment,
+                        installmentCount = sale.installmentCount,
+                        firstDueDate = sale.firstDueDate
+                    )
+                } else {
+                    sale.installments
+                }
+                val contractTag = "Contrato ${invoice.contractNumber}"
+                val updatedInstallments = baseInstallments.map { inst ->
+                    val shouldSettleInst = !inst.isPaid && (targetInstallmentIds == null || inst.id in targetInstallmentIds)
+                    if (shouldSettleInst) {
+                        inst.copy(
+                            isPaid = true,
+                            paidAt = paidAtMillis,
+                            paymentMethod = contractTag,
+                            paidViaContractInvoiceId = invoice.id
+                        )
+                    } else {
+                        inst
+                    }
+                }
+                val settleDown = targetInstallmentIds == null && sale.downPayment > 0.009 && !sale.downPaymentPaid
+                sale.copy(
+                    downPaymentPaid = if (settleDown) true else sale.downPaymentPaid,
+                    downPaymentPaidAt = if (settleDown) paidAtMillis else sale.downPaymentPaidAt,
+                    installments = updatedInstallments,
+                    paidViaContractInvoiceId = if (targetInstallmentIds == null) invoice.id else sale.paidViaContractInvoiceId
+                )
+            }
+        }
+    }
+
+    private fun syncSettledSalePaidDate(
+        sale: Sale,
+        invoice: ContractInvoice,
+        paidAtMillis: Long
+    ): Sale {
+        return when (sale.paymentType) {
+            SalePaymentType.A_VISTA -> {
+                if (sale.isCashPaid && sale.paidViaContractInvoiceId == invoice.id) sale.copy(cashPaidAt = paidAtMillis) else sale
+            }
+            SalePaymentType.PARCELADO -> {
+                val contractTag = "Contrato ${invoice.contractNumber}"
+                val updatedInstallments = sale.installments.map { inst ->
+                    val belongsToInvoice = inst.paidViaContractInvoiceId == invoice.id ||
+                        (sale.paidViaContractInvoiceId == invoice.id && inst.isPaid && inst.paymentMethod == contractTag)
+                    if (inst.isPaid && belongsToInvoice) {
+                        inst.copy(paidAt = paidAtMillis)
+                    } else {
+                        inst
+                    }
+                }
+                val syncDown = sale.paidViaContractInvoiceId == invoice.id && sale.downPaymentPaid && sale.downPaymentPaidAt != null
+                sale.copy(
+                    downPaymentPaidAt = if (syncDown) paidAtMillis else sale.downPaymentPaidAt,
+                    installments = updatedInstallments
+                )
+            }
+        }
+    }
+
+    private fun revertSaleSettlementFromContractInvoice(
+        sale: Sale,
+        previousInvoice: ContractInvoice
+    ): Sale {
+        return when (sale.paymentType) {
+            SalePaymentType.A_VISTA -> {
+                sale.copy(
+                    isCashPaid = false,
+                    cashPaidAt = null,
+                    paidViaContractInvoiceId = null
+                )
+            }
+            SalePaymentType.PARCELADO -> {
+                val contractTag = "Contrato ${previousInvoice.contractNumber}"
+                val prevPaidAt = previousInvoice.paidAt
+                val updatedInstallments = sale.installments.map { inst ->
+                    val settledByThisInvoice = inst.paidViaContractInvoiceId == previousInvoice.id ||
+                        (sale.paidViaContractInvoiceId == previousInvoice.id &&
+                            inst.isPaid &&
+                            (inst.paymentMethod == contractTag || (prevPaidAt != null && inst.paidAt == prevPaidAt)))
+                    if (settledByThisInvoice) {
+                        inst.copy(
+                            isPaid = false,
+                            paidAt = null,
+                            paymentMethod = "",
+                            paidViaContractInvoiceId = null
+                        )
+                    } else {
+                        inst
+                    }
+                }
+                val revertDownPayment = sale.paidViaContractInvoiceId == previousInvoice.id &&
+                    sale.downPayment > 0.009 &&
+                    sale.downPaymentPaid &&
+                    prevPaidAt != null &&
+                    sale.downPaymentPaidAt == prevPaidAt
+                sale.copy(
+                    downPaymentPaid = if (revertDownPayment) false else sale.downPaymentPaid,
+                    downPaymentPaidAt = if (revertDownPayment) null else sale.downPaymentPaidAt,
+                    installments = updatedInstallments,
+                    paidViaContractInvoiceId = if (sale.paidViaContractInvoiceId == previousInvoice.id) null else sale.paidViaContractInvoiceId
+                )
+            }
+        }
     }
 
     suspend fun deleteContractInvoice(invoiceId: Long) = withContext(Dispatchers.IO) {
@@ -1368,10 +1739,38 @@ class TechDeskRepository(private val context: Context) {
                                 ContractBillingHelper.startOfDay(inv.dueDate) == ContractBillingHelper.startOfDay(dueDate))
                     }
                     if (!alreadyExists) {
+                        val allExistingInclusions = _contractInvoices.value
+                            .asSequence()
+                            .flatMap { it.includedSales.asSequence() }
+                            .toList()
+                        val alreadyFullInvoicedSaleIds = allExistingInclusions
+                            .filter { it.installmentId == null }
+                            .map { it.saleId }
+                            .toSet()
+                        val alreadyInvoicedInstallmentIds = allExistingInclusions
+                            .mapNotNull { it.installmentId }
+                            .toSet()
+                        val autoLinkedSales = _sales.value
+                            .filter { sale ->
+                                sale.linkedContractId == workingContract.id &&
+                                    !sale.isFullyPaid &&
+                                    sale.id !in alreadyFullInvoicedSaleIds
+                            }
+                            .flatMap { sale ->
+                                ContractBillingHelper.toAutoIncludedSalesForPeriod(
+                                    sale = sale,
+                                    periodStartAt = period.startAt,
+                                    periodEndAt = period.endAt,
+                                    invoiceDueDate = dueDate,
+                                    excludedInstallmentIds = alreadyInvoicedInstallmentIds
+                                )
+                            }
+
                         val (updated, invoice) = generateInvoiceForContract(
                             contract = workingContract,
                             advanceCycle = true,
-                            autoGenerated = true
+                            autoGenerated = true,
+                            includedSales = autoLinkedSales
                         )
                         workingContract = updated
                         generated.add(invoice)
@@ -1451,7 +1850,11 @@ class TechDeskRepository(private val context: Context) {
             current[index] = prepared
             prepared
         } else {
-            val newId = if (current.isEmpty()) 1L else (current.maxOf { it.id } + 1)
+            val newId = if (prepared.id > 0L && current.none { it.id == prepared.id }) {
+                prepared.id
+            } else {
+                nextEntityId(current.maxOfOrNull { it.id } ?: 0L)
+            }
             val finalNumber = prepared.saleNumber.ifBlank { getNextSaleNumber() }
             val newSale = prepared.copy(id = newId, saleNumber = finalNumber)
             current.add(0, newSale)
@@ -1464,6 +1867,41 @@ class TechDeskRepository(private val context: Context) {
 
     suspend fun deleteSale(saleId: Long) = withContext(Dispatchers.IO) {
         _sales.value = _sales.value.filter { it.id != saleId }
+        saveData()
+    }
+
+    fun getNextCostNumber(): String {
+        val current = _costs.value
+        val maxSeq = current.mapNotNull { cost ->
+            Regex("""\d+""").findAll(cost.costNumber).mapNotNull { it.value.toLongOrNull() }.maxOrNull()
+        }.maxOrNull() ?: 1000L
+        return "#CST-${maxSeq + 1}"
+    }
+
+    suspend fun saveCost(cost: FinancialCost): FinancialCost = withContext(Dispatchers.IO) {
+        val current = _costs.value.toMutableList()
+        val index = current.indexOfFirst { it.id == cost.id && cost.id != 0L }
+        val saved = if (index >= 0) {
+            current[index] = cost
+            cost
+        } else {
+            val newId = if (cost.id > 0L && current.none { it.id == cost.id }) {
+                cost.id
+            } else {
+                nextEntityId(current.maxOfOrNull { it.id } ?: 0L)
+            }
+            val number = cost.costNumber.ifBlank { getNextCostNumber() }
+            val created = cost.copy(id = newId, costNumber = number)
+            current.add(0, created)
+            created
+        }
+        _costs.value = current.sortedByDescending { it.costDate }
+        saveData()
+        saved
+    }
+
+    suspend fun deleteCost(costId: Long) = withContext(Dispatchers.IO) {
+        _costs.value = _costs.value.filter { it.id != costId }
         saveData()
     }
 
@@ -1671,5 +2109,69 @@ class TechDeskRepository(private val context: Context) {
             e.printStackTrace()
             false
         }
+    }
+
+    fun snapshotForMigration(): LocalDatabaseSnapshot = LocalDatabaseSnapshot(
+        clients = _clients.value.toList(),
+        tickets = _tickets.value.toList(),
+        quotes = _quotes.value.toList(),
+        contracts = _contracts.value.toList(),
+        contractInvoices = _contractInvoices.value.toList(),
+        sales = _sales.value.toList(),
+        costs = _costs.value.toList(),
+        companyProfile = _companyProfile.value,
+        notifications = _notifications.value.toList()
+    )
+
+    suspend fun applyCloudClients(items: List<Client>) = withContext(Dispatchers.IO) {
+        _clients.value = items
+        saveData()
+    }
+
+    suspend fun applyCloudTickets(items: List<Ticket>) = withContext(Dispatchers.IO) {
+        _tickets.value = items
+        saveData()
+    }
+
+    suspend fun applyCloudQuotes(items: List<Quote>) = withContext(Dispatchers.IO) {
+        _quotes.value = items
+        saveData()
+    }
+
+    suspend fun applyCloudNotifications(items: List<AppNotification>) = withContext(Dispatchers.IO) {
+        _notifications.value = items
+        saveData()
+    }
+
+    suspend fun applyCloudCompanyProfile(profile: CompanyProfile) = withContext(Dispatchers.IO) {
+        _companyProfile.value = profile
+        saveData()
+    }
+
+    suspend fun applyCloudContracts(items: List<ClientContract>) = withContext(Dispatchers.IO) {
+        _contracts.value = items
+        saveData()
+    }
+
+    suspend fun applyCloudContractInvoices(items: List<ContractInvoice>) = withContext(Dispatchers.IO) {
+        _contractInvoices.value = items
+        saveData()
+    }
+
+    suspend fun applyCloudSales(items: List<Sale>) = withContext(Dispatchers.IO) {
+        _sales.value = items
+        saveData()
+    }
+
+    suspend fun applyCloudCosts(items: List<FinancialCost>) = withContext(Dispatchers.IO) {
+        _costs.value = items.sortedByDescending { it.costDate }
+        saveData()
+    }
+
+    suspend fun clearRestrictedDataInMemory() = withContext(Dispatchers.IO) {
+        _contracts.value = emptyList()
+        _contractInvoices.value = emptyList()
+        _sales.value = emptyList()
+        _costs.value = emptyList()
     }
 }

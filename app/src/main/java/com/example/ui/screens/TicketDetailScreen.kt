@@ -49,6 +49,7 @@ fun TicketDetailScreen(
     viewModel: MainViewModel,
     timerState: ActiveTimerState,
     timersMap: Map<Long, ActiveTimerState> = emptyMap(),
+    isAdmin: Boolean = true,
     onBack: () -> Unit,
     onEditTicket: (Ticket) -> Unit,
     onOpenInvoice: (Ticket) -> Unit
@@ -139,7 +140,11 @@ fun TicketDetailScreen(
                     }
                     IconButton(
                         onClick = {
-                            ExportHelper.shareWorkOrderReport(context, ticket, companyProfile, matchedClient)
+                            if (isAdmin) {
+                                ExportHelper.shareWorkOrderReport(context, ticket, companyProfile, matchedClient)
+                            } else {
+                                showRatShareDialog = true
+                            }
                         }
                     ) {
                         Icon(Icons.Default.Share, contentDescription = "Compartilhar Relatório")
@@ -172,7 +177,7 @@ fun TicketDetailScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // ==================== OPEN INVOICE ALERT BANNER ====================
-            if (hasOpenInvoice) {
+            if (isAdmin && hasOpenInvoice) {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -361,11 +366,13 @@ fun TicketDetailScreen(
                         )
                     }
 
-                    Text(
-                        text = "Valor/Hora: ${currencyFormat.format(ticket.hourlyRate)}  •  Subtotal Mão de Obra: ${currencyFormat.format((displaySeconds / 3600.0) * ticket.hourlyRate)}",
-                        fontSize = 12.sp,
-                        color = Color(0xFF64748B)
-                    )
+                    if (isAdmin) {
+                        Text(
+                            text = "Valor/Hora: ${currencyFormat.format(ticket.hourlyRate)}  •  Subtotal Mão de Obra: ${currencyFormat.format((displaySeconds / 3600.0) * ticket.hourlyRate)}",
+                            fontSize = 12.sp,
+                            color = Color(0xFF64748B)
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(16.dp))
 
@@ -608,19 +615,45 @@ fun TicketDetailScreen(
                         ) {
                             items(ticket.photos.size) { idx ->
                                 val photoPath = ticket.photos[idx]
+                                val photoFile = remember(photoPath) { java.io.File(photoPath) }
+                                val photoExists = remember(photoPath) { photoFile.exists() }
                                 Box(
                                     modifier = Modifier
-                                        .size(90.dp)
+                                        .size(96.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(Color(0xFFF1F5F9))
                                         .clickable { selectedPhotoPath = photoPath }
                                 ) {
-                                    coil.compose.AsyncImage(
-                                        model = java.io.File(photoPath),
-                                        contentDescription = "Foto ${idx + 1}",
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
-                                    )
+                                    if (photoExists) {
+                                        coil.compose.AsyncImage(
+                                            model = photoFile,
+                                            contentDescription = "Foto ${idx + 1}",
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                        )
+                                    } else {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(6.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Phone,
+                                                contentDescription = "Salvo no aparelho de origem",
+                                                tint = Color(0xFF64748B),
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = "Salvo no aparelho de origem",
+                                                fontSize = 9.sp,
+                                                lineHeight = 10.sp,
+                                                color = Color(0xFF475569)
+                                            )
+                                        }
+                                    }
                                     IconButton(
                                         onClick = {
                                             val updatedList = ticket.photos.filterIndexed { i, _ -> i != idx }
@@ -645,130 +678,201 @@ fun TicketDetailScreen(
                 }
             }
 
-            // ==================== FINANCIAL BREAKDOWN CARD ====================
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                shape = RoundedCornerShape(16.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0))
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+            // ==================== FINANCIAL BREAKDOWN / MEMBER RAT CARD ====================
+            if (isAdmin) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    shape = RoundedCornerShape(16.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0))
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Orçamento & Faturamento",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF1E293B)
+                            )
+                            if (hasOpenInvoice) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color(0xFFFEF3C7),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B))
+                                ) {
+                                    Text(
+                                        text = "FATURA EM ABERTO",
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFB45309)
+                                    )
+                                }
+                            } else if (ticket.isPaid && liveTotalAmount > 0.009) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color(0xFFD1FAE5)
+                                ) {
+                                    Text(
+                                        text = "PAGO",
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF047857)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (ticket.isPaid) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            PaymentDateEditCard(
+                                paidAtMillis = ticket.paidAt ?: System.currentTimeMillis(),
+                                onClick = {
+                                    openPaymentDatePicker(
+                                        context = context,
+                                        initialMillis = ticket.paidAt ?: System.currentTimeMillis()
+                                    ) { picked ->
+                                        viewModel.updateTicket(ticket.copy(paidAt = picked))
+                                    }
+                                },
+                                testTag = "button_edit_detail_ticket_paid_date"
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        if (displaySeconds > 0L && (ticket.hourlyRate > 0.0 || liveLaborCost > 0.0 || ticket.fixedServiceFee <= 0.0)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Mão de Obra ($formattedDuration)", color = Color(0xFF64748B), fontSize = 13.sp)
+                                Text(currencyFormat.format(liveLaborCost), fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            }
+                        }
+
+                        if (ticket.fixedServiceFee > 0.0) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Valor por Serviço", color = Color(0xFF64748B), fontSize = 13.sp)
+                                Text(currencyFormat.format(ticket.fixedServiceFee), fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            }
+                        }
+
+                        if (ticket.partsAndExpenses > 0.0) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Peças / Peças Extras", color = Color(0xFF64748B), fontSize = 13.sp)
+                                Text(currencyFormat.format(ticket.partsAndExpenses), fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            }
+                            if (ticket.partsDescription.isNotBlank()) {
+                                Text("• ${ticket.partsDescription}", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                            }
+                        }
+
+                        HorizontalDivider(color = Color(0xFFE2E8F0), modifier = Modifier.padding(vertical = 4.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("TOTAL", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = BelottoBluePrimary)
+                            Text(
+                                currencyFormat.format(liveTotalAmount),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp,
+                                color = BelottoBluePrimary
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { showRatShareDialog = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("button_share_rat"),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Enviar RAT (Resumo Sem Valores)", fontWeight = FontWeight.Bold)
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onOpenInvoice(ticket) },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Ver Fatura")
+                                }
+
+                                if (ticket.status != TicketStatus.CONCLUIDO) {
+                                    Button(
+                                        onClick = { showCompleteConfirmDialog = true },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("button_complete_ticket"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Concluir")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    shape = RoundedCornerShape(16.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "Orçamento & Faturamento",
+                            text = "Atendimento & RAT (Sem Valores)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF1E293B)
                         )
-                        if (hasOpenInvoice) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = Color(0xFFFEF3C7),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B))
-                            ) {
-                                Text(
-                                    text = "FATURA EM ABERTO",
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFB45309)
-                                )
-                            }
-                        } else if (ticket.isPaid && liveTotalAmount > 0.009) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = Color(0xFFD1FAE5)
-                            ) {
-                                Text(
-                                    text = "PAGO",
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF047857)
-                                )
-                            }
-                        }
-                    }
-
-                    if (ticket.isPaid) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        PaymentDateEditCard(
-                            paidAtMillis = ticket.paidAt ?: System.currentTimeMillis(),
-                            onClick = {
-                                openPaymentDatePicker(
-                                    context = context,
-                                    initialMillis = ticket.paidAt ?: System.currentTimeMillis()
-                                ) { picked ->
-                                    viewModel.updateTicket(ticket.copy(paidAt = picked))
-                                }
-                            },
-                            testTag = "button_edit_detail_ticket_paid_date"
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    if (displaySeconds > 0L && (ticket.hourlyRate > 0.0 || liveLaborCost > 0.0 || ticket.fixedServiceFee <= 0.0)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Mão de Obra ($formattedDuration)", color = Color(0xFF64748B), fontSize = 13.sp)
-                            Text(currencyFormat.format(liveLaborCost), fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                        }
-                    }
-
-                    if (ticket.fixedServiceFee > 0.0) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Valor por Serviço", color = Color(0xFF64748B), fontSize = 13.sp)
-                            Text(currencyFormat.format(ticket.fixedServiceFee), fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                        }
-                    }
-
-                    if (ticket.partsAndExpenses > 0.0) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Peças / Peças Extras", color = Color(0xFF64748B), fontSize = 13.sp)
-                            Text(currencyFormat.format(ticket.partsAndExpenses), fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                        }
                         if (ticket.partsDescription.isNotBlank()) {
-                            Text("• ${ticket.partsDescription}", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                            Text(
+                                text = "Peças / Materiais: ${ticket.partsDescription}",
+                                fontSize = 13.sp,
+                                color = Color(0xFF475569)
+                            )
                         }
-                    }
-
-                    HorizontalDivider(color = Color(0xFFE2E8F0), modifier = Modifier.padding(vertical = 4.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("TOTAL", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = BelottoBluePrimary)
-                        Text(
-                            currencyFormat.format(liveTotalAmount),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
-                            color = BelottoBluePrimary
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // Buttons to generate invoice, RAT and complete
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        // Prominent RAT Button (User request: "Adicionar a opção de enviar o resumo do chamado com o tempo, dados inseridos e informações sem valores, uma RAT")
                         Button(
                             onClick = { showRatShareDialog = true },
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .testTag("button_share_rat"),
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
                             shape = RoundedCornerShape(10.dp)
@@ -777,34 +881,19 @@ fun TicketDetailScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Enviar RAT (Resumo Sem Valores)", fontWeight = FontWeight.Bold)
                         }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = { onOpenInvoice(ticket) },
-                                modifier = Modifier.weight(1f),
+                        if (ticket.status != TicketStatus.CONCLUIDO) {
+                            Button(
+                                onClick = { showCompleteConfirmDialog = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("button_complete_ticket"),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
-                                Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Ver Fatura")
-                            }
-
-                            if (ticket.status != TicketStatus.CONCLUIDO) {
-                                Button(
-                                    onClick = { showCompleteConfirmDialog = true },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("button_complete_ticket"),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Concluir")
-                                }
+                                Text("Concluir Atendimento", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -1036,15 +1125,39 @@ fun TicketDetailScreen(
                             Icon(Icons.Default.Close, contentDescription = "Fechar", tint = Color.White)
                         }
                     }
-                    coil.compose.AsyncImage(
-                        model = java.io.File(selectedPhotoPath!!),
-                        contentDescription = "Visualização de Foto",
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 450.dp)
-                            .clip(RoundedCornerShape(8.dp)),
-                        contentScale = androidx.compose.ui.layout.ContentScale.Fit
-                    )
+                    val previewFile = java.io.File(selectedPhotoPath!!)
+                    if (previewFile.exists()) {
+                        coil.compose.AsyncImage(
+                            model = previewFile,
+                            contentDescription = "Visualização de Foto",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 450.dp)
+                                .clip(RoundedCornerShape(8.dp)),
+                            contentScale = androidx.compose.ui.layout.ContentScale.Fit
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Phone,
+                                contentDescription = "Arquivo salvo apenas no aparelho de origem",
+                                tint = Color.White,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Text(
+                                text = "Arquivo salvo apenas no aparelho de origem",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -52,6 +52,8 @@ private data class EditableSaleItemRow(
 fun SaleEditDialog(
     sale: Sale?,
     clients: List<Client>,
+    contracts: List<ClientContract> = emptyList(),
+    contractInvoices: List<ContractInvoice> = emptyList(),
     nextSaleNumber: String,
     onDismiss: () -> Unit,
     onSave: (Sale) -> Unit
@@ -118,10 +120,59 @@ fun SaleEditDialog(
     }
     var remindersEnabled by remember { mutableStateOf(sale?.remindersEnabled ?: true) }
     var reminderLeadDays by remember { mutableIntStateOf(sale?.reminderLeadDays ?: SaleBillingHelper.DEFAULT_REMINDER_LEAD_DAYS) }
+    var selectedContractId by remember { mutableStateOf(sale?.linkedContractId) }
+    var linkedContractNumber by remember { mutableStateOf(sale?.linkedContractNumber ?: "") }
+    var linkedContractTitle by remember { mutableStateOf(sale?.linkedContractTitle ?: "") }
 
     var showClientDropdown by remember { mutableStateOf(false) }
+    var showContractDropdown by remember { mutableStateOf(false) }
     var showSaleDatePicker by remember { mutableStateOf(false) }
     var showFirstDuePicker by remember { mutableStateOf(false) }
+    var hasManuallyPickedFirstDue by remember(sale?.id) { mutableStateOf(sale != null) }
+    var customAlignedInstallments by remember(sale?.id) { mutableStateOf<List<SaleInstallment>?>(null) }
+
+    val sortedContracts = remember(contracts, selectedClientId, clientName) {
+        val trimmedClient = clientName.trim()
+        contracts.sortedWith(
+            compareByDescending<ClientContract> {
+                (selectedClientId > 0L && it.clientId == selectedClientId) ||
+                    (trimmedClient.isNotBlank() && it.clientName.trim().equals(trimmedClient, ignoreCase = true))
+            }
+                .thenByDescending { it.status == ContractStatus.ATIVO }
+                .thenBy { it.contractNumber }
+        )
+    }
+
+    val selectedContract = remember(selectedContractId, contracts) {
+        contracts.firstOrNull { it.id == selectedContractId }
+    }
+    val alignedSchedule = remember(
+        selectedContract,
+        selectedClientId,
+        clientName,
+        contracts,
+        contractInvoices,
+        saleDate
+    ) {
+        ContractBillingHelper.resolveAlignedBillingScheduleForSale(
+            contract = selectedContract,
+            clientId = selectedClientId,
+            clientName = clientName,
+            contracts = contracts,
+            contractInvoices = contractInvoices,
+            saleDateMillis = saleDate
+        )
+    }
+
+    LaunchedEffect(paymentType, alignedSchedule, hasManuallyPickedFirstDue) {
+        if (!hasManuallyPickedFirstDue &&
+            paymentType == SalePaymentType.PARCELADO &&
+            alignedSchedule.isAlignedToClientSchedule
+        ) {
+            firstDueDate = alignedSchedule.firstDueDate
+            customAlignedInstallments = null
+        }
+    }
 
     val parsedItems = remember(itemRows) {
         itemRows.mapNotNull { row ->
@@ -137,9 +188,21 @@ fun SaleEditDialog(
     val totalAmount = (subtotal - discount).coerceAtLeast(0.0)
     val downPayment = (downPaymentText.replace(',', '.').toDoubleOrNull() ?: 0.0).coerceIn(0.0, totalAmount)
 
-    val previewInstallments = remember(paymentType, totalAmount, downPayment, installmentCount, firstDueDate, sale) {
+    val previewInstallments = remember(
+        paymentType,
+        totalAmount,
+        downPayment,
+        installmentCount,
+        firstDueDate,
+        sale,
+        alignedSchedule,
+        hasManuallyPickedFirstDue,
+        customAlignedInstallments
+    ) {
         if (paymentType != SalePaymentType.PARCELADO) {
             emptyList()
+        } else if (customAlignedInstallments != null && customAlignedInstallments!!.size == installmentCount) {
+            customAlignedInstallments!!
         } else {
             val sameStructure = sale != null &&
                 sale.paymentType == SalePaymentType.PARCELADO &&
@@ -149,6 +212,14 @@ fun SaleEditDialog(
                 SaleBillingHelper.startOfDay(sale.firstDueDate) == SaleBillingHelper.startOfDay(firstDueDate)
             if (sameStructure) {
                 sale!!.installments
+            } else if (alignedSchedule.isAlignedToClientSchedule && !hasManuallyPickedFirstDue) {
+                ContractBillingHelper.generateContractAlignedInstallments(
+                    totalAmount = totalAmount,
+                    downPayment = downPayment,
+                    installmentCount = installmentCount,
+                    schedule = alignedSchedule,
+                    firstDueDateOverride = firstDueDate
+                )
             } else {
                 SaleBillingHelper.generateInstallments(
                     totalAmount = totalAmount,
@@ -324,6 +395,154 @@ fun SaleEditDialog(
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text("Data", fontSize = 10.sp, color = Color(0xFF64748B))
                                 Text(dateFmt.format(Date(saleDate)), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    // Contract Link Selector (Optional)
+                    Text("Contrato Vinculado (Opcional)", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = BelottoBlueDark)
+                    if (contracts.isEmpty()) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFFF8FAFC)),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, Color(0xFFE2E8F0))
+                        ) {
+                            Text(
+                                text = "Nenhum contrato cadastrado para vincular esta venda.",
+                                fontSize = 12.sp,
+                                color = Color(0xFF64748B),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp)
+                            )
+                        }
+                    } else {
+                        val selectedContract = contracts.firstOrNull { it.id == selectedContractId }
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { showContractDropdown = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("button_select_sale_contract"),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Default.DateRange, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (selectedContract != null) {
+                                        "Contrato: ${selectedContract.contractNumber} • ${selectedContract.title}"
+                                    } else if (selectedContractId != null) {
+                                        "Contrato: $linkedContractNumber • $linkedContractTitle"
+                                    } else {
+                                        "Sem vínculo com contrato"
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                            }
+                            DropdownMenu(
+                                expanded = showContractDropdown,
+                                onDismissRequest = { showContractDropdown = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Sem vínculo com contrato") },
+                                    onClick = {
+                                        selectedContractId = null
+                                        linkedContractNumber = ""
+                                        linkedContractTitle = ""
+                                        if (sale == null) {
+                                            isCashPaid = true
+                                        }
+                                        showContractDropdown = false
+                                    }
+                                )
+                                sortedContracts.forEach { contract ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(
+                                                    text = "${contract.contractNumber} • ${contract.title}",
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 13.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${contract.clientName} (${contract.status.label})",
+                                                    fontSize = 11.sp,
+                                                    color = Color(0xFF64748B),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            selectedContractId = contract.id
+                                            linkedContractNumber = contract.contractNumber
+                                            linkedContractTitle = contract.title
+                                            if (clientName.isBlank() || (selectedClientId == 0L && sale == null)) {
+                                                selectedClientId = contract.clientId
+                                                clientName = contract.clientName
+                                                if (contract.clientBranch.isNotBlank()) clientBranch = contract.clientBranch
+                                                if (contract.clientPhone.isNotBlank()) clientPhone = contract.clientPhone
+                                                if (contract.clientEmail.isNotBlank()) clientEmail = contract.clientEmail
+                                            }
+                                            val contractSchedule = ContractBillingHelper.resolveAlignedBillingScheduleForSale(
+                                                contract = contract,
+                                                clientId = contract.clientId,
+                                                clientName = contract.clientName,
+                                                contracts = contracts,
+                                                contractInvoices = contractInvoices,
+                                                saleDateMillis = saleDate
+                                            )
+                                            hasManuallyPickedFirstDue = false
+                                            firstDueDate = contractSchedule.firstDueDate
+                                            if (sale != null &&
+                                                sale.paymentType == SalePaymentType.PARCELADO &&
+                                                sale.installments.isNotEmpty()
+                                            ) {
+                                                val lastPaidDue = sale.installments.filter { it.isPaid }.maxOfOrNull { it.dueDate }
+                                                val baseRefMillis = if (lastPaidDue != null) maxOf(saleDate, lastPaidDue + 86_400_000L) else saleDate
+                                                val adjustedSchedule = ContractBillingHelper.resolveAlignedBillingScheduleForSale(
+                                                    contract = contract,
+                                                    clientId = contract.clientId,
+                                                    clientName = contract.clientName,
+                                                    contracts = contracts,
+                                                    contractInvoices = contractInvoices,
+                                                    saleDateMillis = baseRefMillis
+                                                )
+                                                customAlignedInstallments = ContractBillingHelper.alignExistingInstallmentsToSchedule(
+                                                    existingInstallments = sale.installments,
+                                                    schedule = adjustedSchedule
+                                                )
+                                            } else {
+                                                customAlignedInstallments = null
+                                            }
+                                            if (sale == null) {
+                                                isCashPaid = false
+                                                downPaymentPaid = false
+                                            }
+                                            showContractDropdown = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        if (selectedContractId != null) {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFFEFF6FF)),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, Color(0xFFBFDBFE))
+                            ) {
+                                Text(
+                                    text = "Esta venda ficará vinculada ao contrato $linkedContractNumber e será baixada automaticamente como paga quando o pagamento da fatura do contrato for confirmado.",
+                                    fontSize = 11.5.sp,
+                                    color = BelottoBlueDark,
+                                    modifier = Modifier.padding(10.dp)
+                                )
                             }
                         }
                     }
@@ -557,6 +776,68 @@ fun SaleEditDialog(
                             }
                         }
 
+                        if (alignedSchedule.isAlignedToClientSchedule) {
+                            val isAlreadyAligned = !hasManuallyPickedFirstDue ||
+                                (customAlignedInstallments != null) ||
+                                (SaleBillingHelper.startOfDay(firstDueDate) == SaleBillingHelper.startOfDay(alignedSchedule.firstDueDate))
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFFEFF6FF)),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, Color(0xFFBFDBFE))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = if (isAlreadyAligned) {
+                                            "Parcelas alinhadas às faturas mensais (Dia ${alignedSchedule.dueDay}) — cada parcela entra na fatura do mês correspondente."
+                                        } else {
+                                            "O cliente possui faturas mensais (Dia ${alignedSchedule.dueDay})."
+                                        },
+                                        fontSize = 11.sp,
+                                        color = BelottoBlueDark,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (!isAlreadyAligned || sale != null) {
+                                        TextButton(
+                                            onClick = {
+                                                hasManuallyPickedFirstDue = false
+                                                firstDueDate = alignedSchedule.firstDueDate
+                                                if (sale != null &&
+                                                    sale.paymentType == SalePaymentType.PARCELADO &&
+                                                    sale.installments.size == installmentCount
+                                                ) {
+                                                    val lastPaidDue = sale.installments.filter { it.isPaid }.maxOfOrNull { it.dueDate }
+                                                    val baseRefMillis = if (lastPaidDue != null) maxOf(saleDate, lastPaidDue + 86_400_000L) else saleDate
+                                                    val adjustedSchedule = ContractBillingHelper.resolveAlignedBillingScheduleForSale(
+                                                        contract = selectedContract,
+                                                        clientId = selectedClientId,
+                                                        clientName = clientName,
+                                                        contracts = contracts,
+                                                        contractInvoices = contractInvoices,
+                                                        saleDateMillis = baseRefMillis
+                                                    )
+                                                    customAlignedInstallments = ContractBillingHelper.alignExistingInstallmentsToSchedule(
+                                                        existingInstallments = sale.installments,
+                                                        schedule = adjustedSchedule
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("button_align_installments_to_contract")
+                                        ) {
+                                            Text("Alinhar", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         if (downPayment > 0.009) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -777,6 +1058,12 @@ fun SaleEditDialog(
                                 isCashPaid = if (paymentType == SalePaymentType.A_VISTA) isCashPaid else false,
                                 cashPaidAt = if (paymentType == SalePaymentType.A_VISTA && isCashPaid) {
                                     cashPaidAt
+                                } else null,
+                                linkedContractId = selectedContractId,
+                                linkedContractNumber = if (selectedContractId != null) linkedContractNumber else "",
+                                linkedContractTitle = if (selectedContractId != null) linkedContractTitle else "",
+                                paidViaContractInvoiceId = if (sale != null && sale.linkedContractId == selectedContractId) {
+                                    sale.paidViaContractInvoiceId
                                 } else null
                             )
                             onSave(finalSale)
@@ -820,7 +1107,11 @@ fun SaleEditDialog(
             onDismissRequest = { showFirstDuePicker = false },
             confirmButton = {
                 TextButton(onClick = {
-                    state.selectedDateMillis?.let { firstDueDate = it + 12 * 3_600_000L }
+                    state.selectedDateMillis?.let {
+                        hasManuallyPickedFirstDue = true
+                        customAlignedInstallments = null
+                        firstDueDate = it + 12 * 3_600_000L
+                    }
                     showFirstDuePicker = false
                 }) { Text("Confirmar") }
             },
@@ -936,6 +1227,50 @@ fun SaleDetailDialog(
                                     fontWeight = FontWeight.Bold,
                                     color = if (sale.remainingAmount > 0.009) Color(0xFFD97706) else Color(0xFF64748B)
                                 )
+                            }
+                        }
+                    }
+
+                    if (sale.linkedContractId != null || sale.linkedContractNumber.isNotBlank()) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFFEFF6FF)),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, Color(0xFFBFDBFE))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Info,
+                                    contentDescription = null,
+                                    tint = BelottoBluePrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = buildString {
+                                            append("Vinculada ao Contrato")
+                                            if (sale.linkedContractNumber.isNotBlank()) append(" ${sale.linkedContractNumber}")
+                                            if (sale.linkedContractTitle.isNotBlank()) append(" • ${sale.linkedContractTitle}")
+                                        },
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp,
+                                        color = BelottoBlueDark
+                                    )
+                                    Text(
+                                        text = if (sale.paidViaContractInvoiceId != null && sale.isFullyPaid) {
+                                            "Baixada automaticamente ao confirmar o pagamento da fatura do contrato."
+                                        } else {
+                                            "Será baixada automaticamente quando a fatura do contrato for paga."
+                                        },
+                                        fontSize = 11.sp,
+                                        color = Color(0xFF475569)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1133,7 +1468,12 @@ fun SaleDetailDialog(
                                                 color = Color(0xFF0F172A)
                                             )
                                             val subtitle = if (inst.isPaid) {
-                                                "Paga em ${dateFmt.format(Date(inst.paidAt ?: inst.dueDate))}"
+                                                val methodSuffix = if (inst.paidViaContractInvoiceId != null || inst.paymentMethod.startsWith("Contrato ")) {
+                                                    " • ${inst.paymentMethod.ifBlank { "Contrato" }}"
+                                                } else {
+                                                    ""
+                                                }
+                                                "Paga em ${dateFmt.format(Date(inst.paidAt ?: inst.dueDate))}$methodSuffix"
                                             } else {
                                                 val delta = SaleBillingHelper.daysUntilDueExact(inst.dueDate)
                                                 val tag = when {

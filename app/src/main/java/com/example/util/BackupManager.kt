@@ -5,6 +5,7 @@ import com.example.data.model.Client
 import com.example.data.model.ClientContract
 import com.example.data.model.CompanyProfile
 import com.example.data.model.ContractInvoice
+import com.example.data.model.FinancialCost
 import com.example.data.model.Quote
 import com.example.data.model.Sale
 import com.example.data.model.Ticket
@@ -27,7 +28,8 @@ object BackupManager {
         quotes: List<Quote> = emptyList(),
         contracts: List<ClientContract> = emptyList(),
         contractInvoices: List<ContractInvoice> = emptyList(),
-        sales: List<Sale> = emptyList()
+        sales: List<Sale> = emptyList(),
+        costs: List<FinancialCost> = emptyList()
     ): String {
         val root = JSONObject()
         root.put("version", 1)
@@ -98,6 +100,7 @@ object BackupManager {
                 o.put("quoteItems", qItemsArr)
             }
             if (t.quoteDiscount > 0.0) o.put("quoteDiscount", t.quoteDiscount)
+            if (t.isDurationManuallyAdjusted) o.put("isDurationManuallyAdjusted", true)
             ticketsArr.put(o)
         }
         root.put("tickets", ticketsArr)
@@ -226,6 +229,9 @@ object BackupManager {
                     sObj.put("title", s.title)
                     sObj.put("amount", s.amount)
                     sObj.put("summary", s.summary)
+                    if (s.installmentId != null) sObj.put("installmentId", s.installmentId)
+                    if (s.installmentNumber != null) sObj.put("installmentNumber", s.installmentNumber)
+                    if (s.totalInstallments != null) sObj.put("totalInstallments", s.totalInstallments)
                     includedArr.put(sObj)
                 }
                 o.put("includedSales", includedArr)
@@ -279,6 +285,7 @@ object BackupManager {
                 instObj.put("paymentMethod", inst.paymentMethod)
                 if (inst.dueReminderSentAt != null) instObj.put("dueReminderSentAt", inst.dueReminderSentAt)
                 if (inst.overdueReminderSentAt != null) instObj.put("overdueReminderSentAt", inst.overdueReminderSentAt)
+                if (inst.paidViaContractInvoiceId != null) instObj.put("paidViaContractInvoiceId", inst.paidViaContractInvoiceId)
                 instArr.put(instObj)
             }
             o.put("installments", instArr)
@@ -286,9 +293,35 @@ object BackupManager {
             o.put("saleDate", sale.saleDate)
             o.put("isCashPaid", sale.isCashPaid)
             if (sale.cashPaidAt != null) o.put("cashPaidAt", sale.cashPaidAt)
+            if (sale.linkedContractId != null) o.put("linkedContractId", sale.linkedContractId)
+            if (sale.linkedContractNumber.isNotBlank()) o.put("linkedContractNumber", sale.linkedContractNumber)
+            if (sale.linkedContractTitle.isNotBlank()) o.put("linkedContractTitle", sale.linkedContractTitle)
+            if (sale.paidViaContractInvoiceId != null) o.put("paidViaContractInvoiceId", sale.paidViaContractInvoiceId)
             salesArr.put(o)
         }
         root.put("sales", salesArr)
+
+        // Financial Costs
+        val costsArr = JSONArray()
+        costs.forEach { cost ->
+            val o = JSONObject()
+            o.put("id", cost.id)
+            o.put("costNumber", cost.costNumber)
+            o.put("category", cost.category.name)
+            o.put("description", cost.description)
+            o.put("amount", cost.amount)
+            o.put("costDate", cost.costDate)
+            o.put("supplierOrProvider", cost.supplierOrProvider)
+            o.put("paymentMethod", cost.paymentMethod.name)
+            if (cost.linkedSaleId != null) o.put("linkedSaleId", cost.linkedSaleId)
+            if (cost.linkedSaleNumber.isNotBlank()) o.put("linkedSaleNumber", cost.linkedSaleNumber)
+            if (cost.linkedSaleTitle.isNotBlank()) o.put("linkedSaleTitle", cost.linkedSaleTitle)
+            if (cost.linkedSaleClientName.isNotBlank()) o.put("linkedSaleClientName", cost.linkedSaleClientName)
+            o.put("notes", cost.notes)
+            o.put("createdAt", cost.createdAt)
+            costsArr.put(o)
+        }
+        root.put("costs", costsArr)
 
         return root.toString(2)
     }

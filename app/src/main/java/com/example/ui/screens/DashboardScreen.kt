@@ -45,6 +45,9 @@ fun DashboardScreen(
     timersMap: Map<Long, ActiveTimerState> = emptyMap(),
     viewModel: MainViewModel,
     unreadNotifsCount: Int,
+    isAdmin: Boolean = true,
+    pendingJoinRequestsCount: Int = 0,
+    onOpenTeamRequests: () -> Unit = {},
     onOpenNotifications: () -> Unit,
     onOpenTicketDetail: (Ticket) -> Unit,
     onCreateTicketClick: () -> Unit,
@@ -57,6 +60,12 @@ fun DashboardScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("TODOS") }
     var ticketToDelete by remember { mutableStateOf<Ticket?>(null) }
+
+    LaunchedEffect(isAdmin) {
+        if (!isAdmin && selectedFilter == "FATURA_ABERTA") {
+            selectedFilter = "TODOS"
+        }
+    }
 
     val filteredTickets = tickets.filter { ticket ->
         val matchesSearch = ticket.title.contains(searchQuery, ignoreCase = true) ||
@@ -147,7 +156,7 @@ fun DashboardScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Painel Técnico & Ordens de Serviço",
+                                text = if (isAdmin) "Painel Técnico & Ordens de Serviço" else "Painel Técnico • Perfil Equipe",
                                 fontSize = 12.sp,
                                 color = Color(0xFF64748B)
                             )
@@ -177,6 +186,53 @@ fun DashboardScreen(
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            if (isAdmin && pendingJoinRequestsCount > 0) {
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenTeamRequests() }
+                            .testTag("card_dashboard_pending_team_requests"),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7)),
+                        shape = RoundedCornerShape(14.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Default.Person,
+                                    contentDescription = null,
+                                    tint = Color(0xFFB45309),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "$pendingJoinRequestsCount solicitação(ões) de acesso à equipe aguardando aprovação",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF78350F)
+                                )
+                            }
+                            Text(
+                                text = "Revisar",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = BelottoBluePrimary
+                            )
                         }
                     }
                 }
@@ -357,14 +413,17 @@ fun DashboardScreen(
                         } else {
                             TicketStatus.AGUARDANDO.label
                         }
-                        listOf(
-                            "TODOS" to "Todos",
-                            "FATURA_ABERTA" to "Faturas em Aberto ($countOpenInvoices)",
-                            "ABERTO" to "Abertos",
-                            "EM_ATENDIMENTO" to "Em Atendimento",
-                            "AGUARDANDO" to waitingLabel,
-                            "CONCLUIDO" to "Concluídos"
-                        ).forEach { (key, label) ->
+                        val filterItems = buildList {
+                            add("TODOS" to "Todos")
+                            if (isAdmin) {
+                                add("FATURA_ABERTA" to "Faturas em Aberto ($countOpenInvoices)")
+                            }
+                            add("ABERTO" to "Abertos")
+                            add("EM_ATENDIMENTO" to "Em Atendimento")
+                            add("AGUARDANDO" to waitingLabel)
+                            add("CONCLUIDO" to "Concluídos")
+                        }
+                        filterItems.forEach { (key, label) ->
                             val isInvoiceFilter = key == "FATURA_ABERTA"
                             val isWaitingFilter = key == "AGUARDANDO"
                             FilterChip(
@@ -410,23 +469,25 @@ fun DashboardScreen(
                         color = Color(0xFF1E293B)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilledTonalButton(
-                            onClick = onOpenSalesClick,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = Color(0xFFECFDF5),
-                                contentColor = Color(0xFF059669)
-                            ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("button_dashboard_open_sales")
-                        ) {
-                            Icon(
-                                Icons.Default.ShoppingCart,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Vendas", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        if (isAdmin) {
+                            FilledTonalButton(
+                                onClick = onOpenSalesClick,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = Color(0xFFECFDF5),
+                                    contentColor = Color(0xFF059669)
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("button_dashboard_open_sales")
+                            ) {
+                                Icon(
+                                    Icons.Default.ShoppingCart,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Vendas", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                         FilledTonalButton(
                             onClick = onCreateQuoteClick,
@@ -494,8 +555,8 @@ fun DashboardScreen(
                         ticket = ticket,
                         isRunning = isRunningThis,
                         displayDuration = liveDuration,
-                        hasOpenInvoice = hasOpenInvoice,
-                        openInvoiceAmountFormatted = currencyFormat.format(liveTotalAmount),
+                        hasOpenInvoice = isAdmin && hasOpenInvoice,
+                        openInvoiceAmountFormatted = if (isAdmin) currencyFormat.format(liveTotalAmount) else "",
                         onOpen = { onOpenTicketDetail(ticket) },
                         onStartTimer = { viewModel.startTimerForTicket(ticket) },
                         onPauseTimer = { viewModel.pauseTimerForTicket(ticket.id) },

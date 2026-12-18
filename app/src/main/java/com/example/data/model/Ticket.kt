@@ -45,7 +45,8 @@ data class Ticket(
     val sourceQuoteNumber: String? = null,
     val quoteItems: List<QuoteItem> = emptyList(),
     val quoteDiscount: Double = 0.0,
-    val fiscalNoteAttachments: List<InvoiceAttachment> = emptyList()
+    val fiscalNoteAttachments: List<InvoiceAttachment> = emptyList(),
+    val isDurationManuallyAdjusted: Boolean = false
 ) {
     val laborCost: Double
         get() = (workedSeconds / 3600.0) * hourlyRate

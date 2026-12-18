@@ -86,6 +86,7 @@ fun TicketEditDialog(
     nextTicketNumber: String = "",
     initialDraft: SharedTicketDraft? = null,
     linkedQuote: Quote? = null,
+    isAdmin: Boolean = true,
     onDismiss: () -> Unit,
     onSave: (Ticket, Boolean) -> Unit
 ) {
@@ -841,7 +842,8 @@ fun TicketEditDialog(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Financial fields
+                    // Financial fields (Admin only)
+                    if (isAdmin) {
                     Text("Valores e Honorários", style = MaterialTheme.typography.labelLarge)
                     Spacer(modifier = Modifier.height(6.dp))
 
@@ -1017,23 +1019,36 @@ fun TicketEditDialog(
                         }
                     }
 
+                    } // end isAdmin financial pricing block
+
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = partsExpenses,
-                            onValueChange = { partsExpenses = it },
-                            modifier = Modifier.weight(1f),
-                            label = { Text("Peças/Gastos (R$)") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true
-                        )
+                    if (isAdmin) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = partsExpenses,
+                                onValueChange = { partsExpenses = it },
+                                modifier = Modifier.weight(1f),
+                                label = { Text("Peças/Gastos (R$)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true
+                            )
+                            OutlinedTextField(
+                                value = partsDescription,
+                                onValueChange = { partsDescription = it },
+                                modifier = Modifier.weight(1.5f),
+                                label = { Text("Descrição Peças") },
+                                placeholder = { Text("Ex: SSD 500GB") },
+                                singleLine = true
+                            )
+                        }
+                    } else {
                         OutlinedTextField(
                             value = partsDescription,
                             onValueChange = { partsDescription = it },
-                            modifier = Modifier.weight(1.5f),
-                            label = { Text("Descrição Peças") },
-                            placeholder = { Text("Ex: SSD 500GB") },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Peças / Materiais Utilizados") },
+                            placeholder = { Text("Ex: SSD 500GB, cabo Cat6") },
                             singleLine = true
                         )
                     }
@@ -1050,7 +1065,7 @@ fun TicketEditDialog(
                         minLines = 2
                     )
 
-                    if (ticket?.isPaid == true) {
+                    if (isAdmin && ticket?.isPaid == true) {
                         Spacer(modifier = Modifier.height(12.dp))
                         PaymentDateEditCard(
                             paidAtMillis = paidAtMillis,
@@ -1150,19 +1165,43 @@ fun TicketEditDialog(
                                 ) {
                                     items(photosList.size) { idx ->
                                         val path = photosList[idx]
+                                        val photoFile = remember(path) { java.io.File(path) }
+                                        val photoExists = remember(path) { photoFile.exists() }
                                         Box(
                                             modifier = Modifier
                                                 .size(80.dp)
                                                 .background(Color(0xFFE2E8F0), RoundedCornerShape(8.dp))
                                         ) {
-                                            coil.compose.AsyncImage(
-                                                model = java.io.File(path),
-                                                contentDescription = "Foto $idx",
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .clip(RoundedCornerShape(8.dp)),
-                                                contentScale = androidx.compose.ui.layout.ContentScale.Crop
-                                            )
+                                            if (photoExists) {
+                                                coil.compose.AsyncImage(
+                                                    model = photoFile,
+                                                    contentDescription = "Foto $idx",
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .clip(RoundedCornerShape(8.dp)),
+                                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                                )
+                                            } else {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .padding(4.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.Center
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.Phone,
+                                                        contentDescription = "Aparelho de origem",
+                                                        tint = Color(0xFF64748B),
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Text(
+                                                        text = "Local origem",
+                                                        fontSize = 9.sp,
+                                                        color = Color(0xFF475569)
+                                                    )
+                                                }
+                                            }
                                             IconButton(
                                                 onClick = {
                                                     photosList = photosList.filterIndexed { i, _ -> i != idx }
@@ -1227,10 +1266,22 @@ fun TicketEditDialog(
                                 category = category,
                                 priority = priority,
                                 status = if (startTimerImmediately) TicketStatus.EM_ATENDIMENTO else status,
-                                hourlyRate = if (billingMode == "SERVICO") 0.0 else (hourlyRate.replace(",", ".").toDoubleOrNull()?.coerceAtLeast(0.0) ?: defaultHourlyRate),
+                                hourlyRate = if (isAdmin) {
+                                    if (billingMode == "SERVICO") 0.0 else (hourlyRate.replace(",", ".").toDoubleOrNull()?.coerceAtLeast(0.0) ?: defaultHourlyRate)
+                                } else {
+                                    ticket?.hourlyRate ?: (defaultClient?.customHourlyRate ?: defaultHourlyRate)
+                                },
                                 workedSeconds = ticket?.workedSeconds ?: 0L,
-                                fixedServiceFee = if (billingMode == "HORA") 0.0 else (serviceValue.replace(",", ".").toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0),
-                                partsAndExpenses = partsExpenses.replace(",", ".").toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                                fixedServiceFee = if (isAdmin) {
+                                    if (billingMode == "HORA") 0.0 else (serviceValue.replace(",", ".").toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0)
+                                } else {
+                                    ticket?.fixedServiceFee ?: 0.0
+                                },
+                                partsAndExpenses = if (isAdmin) {
+                                    partsExpenses.replace(",", ".").toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                                } else {
+                                    ticket?.partsAndExpenses ?: 0.0
+                                },
                                 partsDescription = partsDescription.trim(),
                                 technicianNotes = technicianNotes.trim(),
                                 solutionNotes = ticket?.solutionNotes ?: "",
@@ -1238,12 +1289,13 @@ fun TicketEditDialog(
                                 startedAt = if (startTimerImmediately) (ticket?.startedAt ?: System.currentTimeMillis()) else ticket?.startedAt,
                                 completedAt = ticket?.completedAt,
                                 isPaid = ticket?.isPaid ?: false,
-                                paidAt = if (ticket?.isPaid == true) paidAtMillis else null,
+                                paidAt = if (isAdmin && ticket?.isPaid == true) paidAtMillis else ticket?.paidAt,
                                 photos = photosList,
                                 fiscalNoteAttachments = ticket?.fiscalNoteAttachments ?: emptyList(),
                                 sourceQuoteNumber = effectiveQuoteNumber,
                                 quoteItems = effectiveQuoteItems,
-                                quoteDiscount = effectiveQuoteDiscount
+                                quoteDiscount = effectiveQuoteDiscount,
+                                isDurationManuallyAdjusted = ticket?.isDurationManuallyAdjusted ?: false
                             )
                             onSave(finalTicket, startTimerImmediately)
                         },

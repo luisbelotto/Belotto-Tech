@@ -56,14 +56,25 @@ data class MonthlyFinancialPoint(
     val label: String,
     val ticketAmount: Double,
     val contractAmount: Double,
-    val saleAmount: Double
+    val saleAmount: Double,
+    val costAmount: Double = 0.0
 ) {
     val totalAmount: Double
         get() = ticketAmount + contractAmount + saleAmount
+
+    val netAmount: Double
+        get() = totalAmount - costAmount
 }
 
 data class OriginFinancialStat(
     val origin: PaymentOrigin,
+    val count: Int,
+    val totalAmount: Double,
+    val percentage: Float
+)
+
+data class CostCategoryStat(
+    val category: CostCategory,
     val count: Int,
     val totalAmount: Double,
     val percentage: Float
@@ -79,6 +90,7 @@ data class ClientFinancialStat(
 data class FinancialSummary(
     val entries: List<ReceivedPaymentEntry>,
     val pendingEntries: List<PendingReceivableEntry> = emptyList(),
+    val costEntries: List<FinancialCost> = emptyList(),
     val totalReceived: Double,
     val totalTicketsReceived: Double,
     val totalContractsReceived: Double,
@@ -86,7 +98,11 @@ data class FinancialSummary(
     val totalPendingReceivables: Double,
     val overduePendingAmount: Double = 0.0,
     val totalOverdueSalesAmount: Double,
+    val totalCosts: Double = 0.0,
+    val netProfit: Double = totalReceived - totalCosts,
+    val totalSaleLinkedCosts: Double = 0.0,
     val originStats: List<OriginFinancialStat>,
+    val costCategoryStats: List<CostCategoryStat> = emptyList(),
     val monthlyPoints: List<MonthlyFinancialPoint>,
     val topClients: List<ClientFinancialStat>
 )
@@ -140,10 +156,22 @@ object FinancialAggregator {
             }
         }
 
+        val paidInclusionsBySaleId = mutableMapOf<Long, MutableList<Pair<ContractInvoice, ContractInvoiceIncludedSale>>>()
+        contractInvoices.filter { it.isPaid }.forEach { inv ->
+            inv.includedSales.forEach { inc ->
+                paidInclusionsBySaleId.getOrPut(inc.saleId) { mutableListOf() }.add(inv to inc)
+            }
+        }
+
         // 3. Paid Sales (À Vista, Entrada, and Parcelas)
         sales.forEach { sale ->
+            val paidInclusions = paidInclusionsBySaleId[sale.id].orEmpty()
             when (sale.paymentType) {
                 SalePaymentType.A_VISTA -> {
+                    if (paidInclusions.isNotEmpty()) {
+                        // Sale amount is already included in the paid contract invoice total
+                        return@forEach
+                    }
                     if (sale.isCashPaid && sale.totalAmount > 0.009) {
                         list.add(
                             ReceivedPaymentEntry(
@@ -161,7 +189,19 @@ object FinancialAggregator {
                     }
                 }
                 SalePaymentType.PARCELADO -> {
-                    if (sale.downPayment > 0.009 && sale.downPaymentPaid) {
+                    val fullSaleBundled = paidInclusions.any { (_, inc) ->
+                        inc.installmentId == null && inc.amount >= sale.totalAmount - 0.01
+                    }
+                    val downSettledByContract = fullSaleBundled || (
+                        sale.paidViaContractInvoiceId != null &&
+                            paidInclusions.any { (inv, _) ->
+                                inv.id == sale.paidViaContractInvoiceId &&
+                                    sale.downPaymentPaidAt != null &&
+                                    sale.downPaymentPaidAt == inv.paidAt
+                            }
+                        )
+
+                    if (sale.downPayment > 0.009 && sale.downPaymentPaid && !downSettledByContract) {
                         list.add(
                             ReceivedPaymentEntry(
                                 id = "sale_down_${sale.id}",
@@ -176,20 +216,28 @@ object FinancialAggregator {
                             )
                         )
                     }
+                    val paidInvoiceIds = paidInclusions.map { it.first.id }.toSet()
+                    val paidIncludedInstIds = paidInclusions.mapNotNull { it.second.installmentId }.toSet()
                     sale.installments.filter { it.isPaid && it.amount > 0.009 }.forEach { inst ->
-                        list.add(
-                            ReceivedPaymentEntry(
-                                id = "sale_inst_${sale.id}_${inst.id}",
-                                origin = PaymentOrigin.SALE,
-                                documentNumber = sale.saleNumber,
-                                clientName = sale.clientName,
-                                clientBranch = sale.clientBranch,
-                                description = "${sale.title.ifBlank { "Venda" }} • Parcela ${inst.number}/${inst.totalInstallments}",
-                                paymentDate = inst.paidAt ?: inst.dueDate,
-                                amount = inst.amount,
-                                paymentMethodLabel = inst.paymentMethod.ifBlank { sale.paymentMethod.label }
+                        val instSettledByContract = fullSaleBundled ||
+                            inst.id in paidIncludedInstIds ||
+                            (inst.paidViaContractInvoiceId != null && inst.paidViaContractInvoiceId in paidInvoiceIds) ||
+                            (paidInclusions.any { (_, inc) -> inc.installmentId == null } && inst.paymentMethod.startsWith("Contrato "))
+                        if (!instSettledByContract) {
+                            list.add(
+                                ReceivedPaymentEntry(
+                                    id = "sale_inst_${sale.id}_${inst.id}",
+                                    origin = PaymentOrigin.SALE,
+                                    documentNumber = sale.saleNumber,
+                                    clientName = sale.clientName,
+                                    clientBranch = sale.clientBranch,
+                                    description = "${sale.title.ifBlank { "Venda" }} • Parcela ${inst.number}/${inst.totalInstallments}",
+                                    paymentDate = inst.paidAt ?: inst.dueDate,
+                                    amount = inst.amount,
+                                    paymentMethodLabel = inst.paymentMethod.ifBlank { sale.paymentMethod.label }
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
@@ -206,11 +254,10 @@ object FinancialAggregator {
     ): List<PendingReceivableEntry> {
         val list = mutableListOf<PendingReceivableEntry>()
 
-        val saleIdsIncludedInOpenContracts = contractInvoices
+        val openContractInclusionsBySaleId = contractInvoices
             .filter { !it.isPaid }
             .flatMap { it.includedSales }
-            .map { it.saleId }
-            .toSet()
+            .groupBy { it.saleId }
 
         // 1. Open Tickets
         tickets.forEach { ticket ->
@@ -266,9 +313,11 @@ object FinancialAggregator {
             }
         }
 
-        // 3. Open Sales (excluding sales already billed in open contract invoices)
+        // 3. Open Sales (excluding sales/installments already billed in open contract invoices)
         sales.forEach { sale ->
-            if (sale.id in saleIdsIncludedInOpenContracts) {
+            val openInclusions = openContractInclusionsBySaleId[sale.id].orEmpty()
+            val hasFullSaleBundle = openInclusions.any { it.installmentId == null }
+            if (hasFullSaleBundle) {
                 return@forEach
             }
             when (sale.paymentType) {
@@ -309,22 +358,25 @@ object FinancialAggregator {
                             )
                         )
                     }
-                    sale.installments.filter { !it.isPaid && it.amount > 0.009 }.forEach { inst ->
-                        val delta = SaleBillingHelper.daysUntilDueExact(inst.dueDate, nowMillis)
-                        val status = when {
-                            delta < 0 -> PendingReceivableStatus.VENCIDO
-                            delta == 0 -> PendingReceivableStatus.VENCE_HOJE
-                            else -> PendingReceivableStatus.EM_ABERTO
-                        }
-                        list.add(
-                            PendingReceivableEntry(
-                                id = "pending_sale_inst_${sale.id}_${inst.id}",
-                                origin = PaymentOrigin.SALE,
-                                documentNumber = sale.saleNumber,
-                                clientName = sale.clientName,
-                                clientBranch = sale.clientBranch,
-                                description = "${sale.title.ifBlank { "Venda" }} • Parcela ${inst.number}/${inst.totalInstallments}",
-                                dueDateMillis = inst.dueDate,
+                    val openIncludedInstallmentIds = openInclusions.mapNotNull { it.installmentId }.toSet()
+                    sale.installments
+                        .filter { !it.isPaid && it.amount > 0.009 && it.id !in openIncludedInstallmentIds }
+                        .forEach { inst ->
+                            val delta = SaleBillingHelper.daysUntilDueExact(inst.dueDate, nowMillis)
+                            val status = when {
+                                delta < 0 -> PendingReceivableStatus.VENCIDO
+                                delta == 0 -> PendingReceivableStatus.VENCE_HOJE
+                                else -> PendingReceivableStatus.EM_ABERTO
+                            }
+                            list.add(
+                                PendingReceivableEntry(
+                                    id = "pending_sale_inst_${sale.id}_${inst.id}",
+                                    origin = PaymentOrigin.SALE,
+                                    documentNumber = sale.saleNumber,
+                                    clientName = sale.clientName,
+                                    clientBranch = sale.clientBranch,
+                                    description = "${sale.title.ifBlank { "Venda" }} • Parcela ${inst.number}/${inst.totalInstallments}",
+                                    dueDateMillis = inst.dueDate,
                                 createdDateMillis = sale.saleDate,
                                 amount = inst.amount,
                                 status = status,
@@ -365,7 +417,9 @@ object FinancialAggregator {
         selectedYear: Int,
         selectedMonthZeroBased: Int,
         originFilter: PaymentOrigin? = null,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        costs: List<FinancialCost> = emptyList(),
+        costCategoryFilter: CostCategory? = null
     ): FinancialSummary {
         val allEntries = collectAllReceivedPayments(tickets, contractInvoices, sales)
 
@@ -428,6 +482,46 @@ object FinancialAggregator {
             allEntries
         }
 
+        val filteredCosts = costs
+            .filter { cost ->
+                cost.amount > 0.009 &&
+                    matchesPeriod(
+                        timestamp = cost.costDate,
+                        period = period,
+                        selectedYear = selectedYear,
+                        selectedMonthZeroBased = selectedMonthZeroBased,
+                        nowMillis = nowMillis
+                    ) &&
+                    (costCategoryFilter == null || cost.category == costCategoryFilter)
+            }
+            .sortedByDescending { it.costDate }
+
+        val totalCosts = filteredCosts.sumOf { it.amount }
+        val netProfit = totalReceived - totalCosts
+        val totalSaleLinkedCosts = filteredCosts
+            .filter { it.linkedSaleId != null || it.category == CostCategory.EQUIPAMENTO_VENDA }
+            .sumOf { it.amount }
+
+        val costCategoryStats = CostCategory.values().mapNotNull { category ->
+            val group = filteredCosts.filter { it.category == category }
+            val sum = group.sumOf { it.amount }
+            if (group.isEmpty() || sum <= 0.009) {
+                null
+            } else {
+                val pct = if (totalCosts > 0.0) ((sum / totalCosts) * 100.0).toFloat() else 0f
+                CostCategoryStat(
+                    category = category,
+                    count = group.size,
+                    totalAmount = sum,
+                    percentage = pct
+                )
+            }
+        }.sortedByDescending { it.totalAmount }
+
+        val chartCosts = costs.filter { cost ->
+            cost.amount > 0.009 && (costCategoryFilter == null || cost.category == costCategoryFilter)
+        }
+
         val monthlyPoints = (5 downTo 0).map { offset ->
             val mCal = (anchorCal.clone() as Calendar).apply {
                 add(Calendar.MONTH, -offset)
@@ -438,6 +532,12 @@ object FinancialAggregator {
                 val eCal = Calendar.getInstance().apply { timeInMillis = entry.paymentDate }
                 eCal.get(Calendar.YEAR) == yr && eCal.get(Calendar.MONTH) == mo
             }
+            val monthCostTotal = chartCosts
+                .filter { cost ->
+                    val cCal = Calendar.getInstance().apply { timeInMillis = cost.costDate }
+                    cCal.get(Calendar.YEAR) == yr && cCal.get(Calendar.MONTH) == mo
+                }
+                .sumOf { it.amount }
             val rawLabel = monthNameFmt.format(Date(mCal.timeInMillis))
                 .replace(".", "")
                 .replaceFirstChar { it.uppercase() }
@@ -447,7 +547,8 @@ object FinancialAggregator {
                 label = rawLabel,
                 ticketAmount = monthEntries.filter { it.origin == PaymentOrigin.TICKET }.sumOf { it.amount },
                 contractAmount = monthEntries.filter { it.origin == PaymentOrigin.CONTRACT }.sumOf { it.amount },
-                saleAmount = monthEntries.filter { it.origin == PaymentOrigin.SALE }.sumOf { it.amount }
+                saleAmount = monthEntries.filter { it.origin == PaymentOrigin.SALE }.sumOf { it.amount },
+                costAmount = monthCostTotal
             )
         }
 
@@ -483,6 +584,7 @@ object FinancialAggregator {
         return FinancialSummary(
             entries = originFiltered,
             pendingEntries = filteredPending,
+            costEntries = filteredCosts,
             totalReceived = totalReceived,
             totalTicketsReceived = totalTickets,
             totalContractsReceived = totalContracts,
@@ -490,7 +592,11 @@ object FinancialAggregator {
             totalPendingReceivables = pendingReceivables,
             overduePendingAmount = overduePendingAmount,
             totalOverdueSalesAmount = overdueSalesAmount,
+            totalCosts = totalCosts,
+            netProfit = netProfit,
+            totalSaleLinkedCosts = totalSaleLinkedCosts,
             originStats = originStats,
+            costCategoryStats = costCategoryStats,
             monthlyPoints = monthlyPoints,
             topClients = topClients
         )

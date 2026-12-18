@@ -656,6 +656,7 @@ fun ContractEditDialog(
 fun GenerateContractInvoiceDialog(
     contract: ClientContract,
     sales: List<Sale> = emptyList(),
+    contractInvoices: List<ContractInvoice> = emptyList(),
     onDismiss: () -> Unit,
     onConfirm: (
         advanceCycle: Boolean,
@@ -677,25 +678,69 @@ fun GenerateContractInvoiceDialog(
         )
     }
 
-    val candidateSales = remember(contract.clientId, contract.clientName, sales) {
+    val candidateSales = remember(contract.id, contract.clientId, contract.clientName, sales) {
         ContractBillingHelper.resolveCandidateSalesForClient(
             clientId = contract.clientId,
             clientName = contract.clientName,
-            sales = sales
+            sales = sales,
+            contractId = contract.id
         )
     }
-
     var referenceLabel by remember { mutableStateOf(initialPeriod.referenceLabel) }
     var amountInput by remember { mutableStateOf(String.format(Locale.US, "%.2f", contract.amount)) }
     var dueDate by remember { mutableLongStateOf(contract.nextBillingDate) }
     var advanceCycle by remember { mutableStateOf(true) }
-    var selectedSaleIds by remember(contract.id) { mutableStateOf<Set<Long>>(emptySet()) }
+
+    val activePeriod = remember(dueDate, contract) {
+        ContractBillingHelper.calculateBillingPeriod(
+            billingDate = dueDate,
+            recurrence = contract.recurrence,
+            customIntervalValue = contract.customIntervalValue,
+            customIntervalUnit = contract.customIntervalUnit
+        )
+    }
+    val allExistingInclusions = remember(contractInvoices) {
+        contractInvoices.flatMap { it.includedSales }
+    }
+    val alreadyFullInvoicedSaleIds = remember(allExistingInclusions) {
+        allExistingInclusions.filter { it.installmentId == null }.map { it.saleId }.toSet()
+    }
+    val alreadyInvoicedInstallmentIds = remember(allExistingInclusions) {
+        allExistingInclusions.mapNotNull { it.installmentId }.toSet()
+    }
+
+    val initialSelectedSaleIds = remember(contract.id, candidateSales, alreadyFullInvoicedSaleIds, alreadyInvoicedInstallmentIds, activePeriod) {
+        candidateSales
+            .filter { sale ->
+                sale.linkedContractId == contract.id &&
+                    !sale.isFullyPaid &&
+                    sale.id !in alreadyFullInvoicedSaleIds &&
+                    ContractBillingHelper.toAutoIncludedSalesForPeriod(
+                        sale = sale,
+                        periodStartAt = activePeriod.startAt,
+                        periodEndAt = activePeriod.endAt,
+                        invoiceDueDate = dueDate,
+                        excludedInstallmentIds = alreadyInvoicedInstallmentIds
+                    ).isNotEmpty()
+            }
+            .map { it.id }
+            .toSet()
+    }
+    var selectedSaleIds by remember(contract.id) { mutableStateOf(initialSelectedSaleIds) }
 
     val parsedBaseAmount = amountInput.replace(",", ".").toDoubleOrNull()
-    val chosenIncludedSales = remember(candidateSales, selectedSaleIds) {
+    val chosenIncludedSales = remember(candidateSales, selectedSaleIds, activePeriod, dueDate, alreadyInvoicedInstallmentIds) {
         candidateSales
             .filter { it.id in selectedSaleIds }
-            .map { ContractBillingHelper.toIncludedSale(it) }
+            .flatMap { sale ->
+                ContractBillingHelper.toManualIncludedSalesForInvoice(
+                    sale = sale,
+                    periodStartAt = activePeriod.startAt,
+                    periodEndAt = activePeriod.endAt,
+                    invoiceDueDate = dueDate,
+                    excludedInstallmentIds = alreadyInvoicedInstallmentIds
+                )
+            }
     }
     val includedSalesTotal = remember(chosenIncludedSales) {
         chosenIncludedSales.sumOf { it.amount }
@@ -838,7 +883,15 @@ fun GenerateContractInvoiceDialog(
                             )
                             candidateSales.forEach { sale ->
                                 val isSelected = sale.id in selectedSaleIds
-                                val includedAmt = ContractBillingHelper.defaultIncludedAmountForSale(sale)
+                                val previewInclusions = ContractBillingHelper.toManualIncludedSalesForInvoice(
+                                    sale = sale,
+                                    periodStartAt = activePeriod.startAt,
+                                    periodEndAt = activePeriod.endAt,
+                                    invoiceDueDate = dueDate,
+                                    excludedInstallmentIds = alreadyInvoicedInstallmentIds
+                                )
+                                val includedAmt = previewInclusions.sumOf { it.amount }
+                                val installmentBadge = previewInclusions.firstOrNull()?.summary
                                 val statusText = if (sale.isFullyPaid) "Quitada" else "Em aberto"
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
@@ -881,10 +934,22 @@ fun GenerateContractInvoiceDialog(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "${dateFormat.format(Date(sale.saleDate))} • ${sale.paymentSummaryLabel} ($statusText)",
+                                                text = if (sale.paymentType == SalePaymentType.PARCELADO && !installmentBadge.isNullOrBlank()) {
+                                                    "$installmentBadge • ${dateFormat.format(Date(sale.saleDate))}"
+                                                } else {
+                                                    "${dateFormat.format(Date(sale.saleDate))} • ${sale.paymentSummaryLabel} ($statusText)"
+                                                },
                                                 fontSize = 10.5.sp,
                                                 color = if (sale.isFullyPaid) Color(0xFF64748B) else Color(0xFFB45309)
                                             )
+                                            if (sale.linkedContractId == contract.id) {
+                                                Text(
+                                                    text = "Vinculada a este contrato",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = BelottoBluePrimary
+                                                )
+                                            }
                                         }
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
@@ -1008,11 +1073,12 @@ fun ContractInvoiceSendDialog(
             ?: clients.firstOrNull { it.name.equals(invoice.clientName, ignoreCase = true) }
     }
 
-    val candidateSales = remember(invoice.clientId, invoice.clientName, sales) {
+    val candidateSales = remember(invoice.contractId, invoice.clientId, invoice.clientName, sales) {
         ContractBillingHelper.resolveCandidateSalesForClient(
             clientId = invoice.clientId,
             clientName = invoice.clientName,
-            sales = sales
+            sales = sales,
+            contractId = invoice.contractId
         )
     }
 
@@ -1249,8 +1315,20 @@ fun ContractInvoiceSendDialog(
 
                             if (showSalesEditor) {
                                 candidateSales.forEach { sale ->
-                                    val checked = localIncludedSales.any { it.saleId == sale.id }
-                                    val amt = ContractBillingHelper.defaultIncludedAmountForSale(sale)
+                                    val existingForSale = localIncludedSales.filter { it.saleId == sale.id }
+                                    val checked = existingForSale.isNotEmpty()
+                                    val previewEntries = existingForSale.ifEmpty {
+                                        ContractBillingHelper.toManualIncludedSalesForInvoice(
+                                            sale = sale,
+                                            periodStartAt = invoice.periodStartAt,
+                                            periodEndAt = invoice.periodEndAt,
+                                            invoiceDueDate = invoice.dueDate
+                                        )
+                                    }
+                                    val amt = previewEntries.sumOf { it.amount }
+                                    val installmentBadge = previewEntries.firstOrNull()
+                                        ?.takeIf { it.installmentId != null }
+                                        ?.summary
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
                                         color = if (checked) BelottoCyanLight else Color.White,
@@ -1262,7 +1340,7 @@ fun ContractInvoiceSendDialog(
                                                 val updatedList = if (checked) {
                                                     localIncludedSales.filterNot { it.saleId == sale.id }
                                                 } else {
-                                                    localIncludedSales + ContractBillingHelper.toIncludedSale(sale)
+                                                    localIncludedSales + previewEntries
                                                 }
                                                 localIncludedSales = updatedList
                                                 val newTotal = (invoice.contractBaseAmount + updatedList.sumOf { it.amount }).coerceAtLeast(0.0)
@@ -1284,7 +1362,7 @@ fun ContractInvoiceSendDialog(
                                                     val updatedList = if (!isChecked) {
                                                         localIncludedSales.filterNot { it.saleId == sale.id }
                                                     } else if (localIncludedSales.none { it.saleId == sale.id }) {
-                                                        localIncludedSales + ContractBillingHelper.toIncludedSale(sale)
+                                                        localIncludedSales + previewEntries
                                                     } else {
                                                         localIncludedSales
                                                     }
@@ -1305,7 +1383,11 @@ fun ContractInvoiceSendDialog(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
-                                                    text = "${dateFormat.format(Date(sale.saleDate))} • ${sale.paymentSummaryLabel}",
+                                                    text = if (!installmentBadge.isNullOrBlank()) {
+                                                        "$installmentBadge • ${dateFormat.format(Date(sale.saleDate))}"
+                                                    } else {
+                                                        "${dateFormat.format(Date(sale.saleDate))} • ${sale.paymentSummaryLabel}"
+                                                    },
                                                     fontSize = 10.sp,
                                                     color = Color(0xFF64748B)
                                                 )
